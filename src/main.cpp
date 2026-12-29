@@ -50,6 +50,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <functional>
 #include <future>
 #include <map>
 #include <mutex>
@@ -908,6 +909,12 @@ public:
         return true;
     }
 
+    // Whether the pictures are at most this old, in ms.
+    bool fresh(double age) const {
+        double t = nowMs();
+        return std::all_of(screens_.begin(), screens_.end(), [&](auto& s) { return t - s.pic[s.cur].seen <= age; });
+    }
+
     // Cuts an area out of the pictures, as it was before a moment if that is known. False if part of it is missing.
     bool cut(ID3D11Device* dev, ID3D11DeviceContext* ctx, const RECT& area, double before, std::vector<Patch>& out) {
         out.clear();
@@ -1082,10 +1089,19 @@ struct Wobble {
 
 struct Event { DWORD id; HWND h; DWORD time; };
 static std::vector<Event> g_events;
+static std::function<void()> g_atOnce;  // handles what is in g_events; only set while the main loop reads its messages
 
 static void CALLBACK onWinEvent(HWINEVENTHOOK, DWORD id, HWND h, LONG obj, LONG child, DWORD, DWORD time) {
     if ((id == EVENT_OBJECT_SHOW || id == EVENT_OBJECT_CREATE) && (!enabled(OPENING) || !h || GetAncestor(h, GA_ROOT) != h)) return;
-    if (obj == OBJID_WINDOW && child == CHILDID_SELF && h) g_events.push_back({id, h, time});
+    if (obj != OBJID_WINDOW || child != CHILDID_SELF || !h) return;
+    g_events.push_back({id, h, time});
+    // A window that opens brings many more messages, and by the time those are read it would be on screen.
+    if ((id == EVENT_OBJECT_SHOW || id == EVENT_OBJECT_CREATE) && g_atOnce) {
+        auto now = std::move(g_atOnce);
+        g_atOnce = nullptr;
+        now();
+        g_atOnce = std::move(now);
+    }
 }
 
 class App {
@@ -1221,6 +1237,16 @@ public:
         double t = nowMs();
         hint_ = hint();
         if (hint_.ready) warmUntil_ = t + 500;
+        // Programs are mostly started with a click or the Enter key. While a window is being shown, Windows makes
+        // everyone else wait, also for a picture of the screen. So have a recent one ready for a while after those.
+        if (desk.on() && ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RETURN)) & 0x8001)) awakeUntil_ = t + 3000;
+        if (t < awakeUntil_) {
+            warmUntil_ = std::max(warmUntil_, t + 500);
+            if (desk.on() && !drawing() && t - lastLook_ > 14) {
+                lastLook_ = t;
+                desk.look(gfx.dev.Get(), gfx.ctx.Get());
+            }
+        }
 
         // Windows has one switch for its minimize and maximize animations. Keep it off for the genie, and
         // turn it on just while a window may be maximized, restored down or snapped.
@@ -1274,9 +1300,13 @@ public:
     // A cover only needs drawing when its image changes, which leaves time to watch the keys closely.
     // A dragged window that is being held still does not need drawing either.
     bool needsFrame() {
-        return !anims_.empty() || !ghosts_.empty() || entrance_ || (wobble_ && wobbleMoving()) || (cover_ && snaps_[cover_].version != coverDrawn_);
+        return !anims_.empty() || !ghosts_.empty() || (entrance_ && entranceMoving()) || (wobble_ && wobbleMoving()) || (cover_ && snaps_[cover_].version != coverDrawn_);
     }
-    LONGLONG waitTime() const { return drag_ || hint_.pressed || hint_.resizing || cover_ || !expected_.empty() || !veiled_.empty() ? 1 : hint_.ready ? 4 : 33; }  // ms
+    double waitTime() const { return !expected_.empty() ? 0.5 : drag_ || hint_.pressed || hint_.resizing || cover_ || !veiled_.empty() ? 1 : hint_.ready ? 4 : nowMs() < awakeUntil_ ? 15 : 33; }  // ms
+
+    // Until the new window is shown, the picture that covers its spot stays the same. Drawing it again would only
+    // delay noticing that moment, and being late by a single frame is enough for the window to be seen.
+    bool entranceMoving() const { return entrance_->shown || nowMs() - entrance_->since > 400; }
 
     // Housekeeping about 30 times a second.
     void poll() {
@@ -1608,6 +1638,8 @@ private:
         DWORD flags, affinity = 0;
         if (!hiddenByUs && (ex & WS_EX_LAYERED) &&
             (!GetLayeredWindowAttributes(h, &key, &alpha, &flags) || flags != LWA_ALPHA || alpha < 255)) return false;  // fades in by itself
+        // An always-on-top window comes up above whatever covers its spot, so it would be seen before its effect.
+        if (!hiddenByUs && (ex & WS_EX_TOPMOST) && !cloaked(h)) return false;
         if (GetWindowDisplayAffinity(h, &affinity) && affinity != WDA_NONE) return false;
         RECT r;  // Store apps only get their real size later
         return c != L"Windows.UI.Core.CoreWindow" && GetWindowRect(h, &r) && !fullscreen(h) &&
@@ -1624,7 +1656,7 @@ private:
         if (!desk.on() || cloaked(h) || !openable(h)) return;
         double t = nowMs();
         expected_.push_back({h, t});
-        if (!desk.look(gfx.dev.Get(), gfx.ctx.Get())) return;
+        if (!desk.fresh(40) && !desk.look(gfx.dev.Get(), gfx.ctx.Get())) return;
         if (entrance_ && entrance_->shown) return;  // one at a time
         Entrance e = {h, t};
         if (coverSpot(e, t)) enter(e);
@@ -1722,7 +1754,6 @@ private:
         Entrance& e = *entrance_;
         if (e.hidden && t - e.hidden > 40) return;  // the window is out of sight by now
         for (auto& b : e.before) items.push_back({b.srv.Get(), b.rc, b.rc, 0.0});
-        if (e.shown) gfx.raise();  // an always-on-top window comes up above us
     }
 
     void entranceFrame(double t, std::vector<Renderer::Item>& items) {
@@ -1815,8 +1846,17 @@ private:
             wasAnimating_ = true;
             perform(t, v.hiding, "not on screen yet");
         }
-        std::erase_if(expected_, [&](auto& e) { return t - e.second > 2000 || !IsWindow(e.first); });
-        if (!expected_.empty() && desk.on()) desk.look(gfx.dev.Get(), gfx.ctx.Get());
+        std::erase_if(expected_, [&](auto& e) { return t - e.second > 5000 || !IsWindow(e.first); });
+        if (expected_.empty() || !desk.on()) return;
+        // A program may prepare its window long before showing it. This tells sooner than the event does, and just in time.
+        for (auto& [h, since] : expected_) {
+            if (entrance_ || !IsWindowVisible(h) || cloaked(h) || !openable(h)) continue;
+            Entrance e = {h, t};
+            if (coverSpot(e, t)) enter(e);
+        }
+        if (t - lastLook_ < 8) return;
+        lastLook_ = t;
+        desk.look(gfx.dev.Get(), gfx.ctx.Get());
     }
 
     // ---- dragging
@@ -2092,7 +2132,7 @@ private:
     std::map<HWND, std::shared_ptr<std::atomic<double>>> returning_;  // being made visible again; when that was done, or 0
     std::vector<HWND> prime_;
     double primeStart_ = 0;
-    double lastFrameEnd_ = 0, warmUntil_ = 0;
+    double lastFrameEnd_ = 0, warmUntil_ = 0, awakeUntil_ = 0, lastLook_ = 0;
     bool wasAnimating_ = false;
     std::vector<Ghost> ghosts_;
     std::optional<Wobble> wobble_;
@@ -2259,10 +2299,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         while (g_running) {
             MSG m;
+            g_atOnce = [&] { app.handleEvents(); };
             while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
+            g_atOnce = nullptr;
             if (g_displayChanged.exchange(false)) {
                 if (!app.gfx.displayChanged()) app.lost = true;
                 app.desk.stop();  // comes back by itself
@@ -2276,7 +2318,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             } else {
                 // Look more often while the pointer is somewhere that matters, to catch the press in time.
                 LARGE_INTEGER due;
-                due.QuadPart = -10000 * app.waitTime();
+                due.QuadPart = -(LONGLONG)(10000 * app.waitTime());
                 SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
                 MsgWaitForMultipleObjectsEx(1, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }

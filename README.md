@@ -92,7 +92,8 @@ screen. Genie then covers that spot with a picture of what is there already, so 
 transparent without being seen. Its first image starts the effect, and the image stays live while it plays. If a program does not
 answer within 0.6 seconds, or cannot be hidden, its window simply opens. For the picture, Genie has Windows keep the current
 contents of each screen at hand (desktop duplication) while an opening effect is chosen. They stay in graphics memory, and are
-never saved or sent anywhere.
+never saved or sent anywhere. Everyone has to wait while Windows is showing a window, so after a click or the Enter key, which
+is how programs are mostly started, Genie keeps a recent picture ready for three seconds.
 
 **Dragging:** when a window starts to move, its image is drawn over it on a 4 x 4 grid of weights joined by springs, and the
 real window is made all but transparent (1/255, so that it can still be clicked). The model, and the values used for "Wobbly",
@@ -125,8 +126,9 @@ Two things are changed while Genie runs, and both are undone when it quits:
   administrator do not.
 - A program closed by other means than its close button (Alt+F4, its menu) may blink for a moment before the effect.
 - A window that opens appears later than it would without an effect, by the length of the effect and about a tenth of a second.
-- The edge or title bar of an opening window may show for one screen refresh before the effect, mostly with always-on-top windows.
-  A program that shows a window it had prepared earlier may flash a little more.
+- The edge or title bar of an opening window may, now and then, show for one screen refresh before the effect. This is mostly
+  down to programs that show their window the very moment they create it.
+- Always-on-top windows open without an effect: nothing can be laid over them in time, so they would flash first.
 - Windows that fade themselves in open without an effect.
 - If the graphics driver is restarted or updated, Genie restarts itself, which closes its settings window.
 - When several windows open at the same moment, only one of them gets the effect. Dialogs, and windows on a rotated screen, open as usual.
