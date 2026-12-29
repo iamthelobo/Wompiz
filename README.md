@@ -99,3 +99,7 @@ Two things are changed while Genie runs, and both are undone when it quits:
 - Programs running as administrator minimize with the effect but restore without it.
 - Fullscreen games and windows that block screen capture are skipped.
 - Taskbars on the left or right edge are not handled.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
