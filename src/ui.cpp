@@ -134,7 +134,7 @@ void setIcons(HWND h) {
     }
 }
 
-const int kWidth = 500, kHeight = 446, kLine = 390;  // client area, in 96 dpi units
+const int kWidth = 560, kHeight = 446, kLine = 390;  // client area, in 96 dpi units
 
 void layout(HWND h) {
     if (g_font) DeleteObject(g_font);
@@ -146,21 +146,21 @@ void layout(HWND h) {
         MoveWindow(c, px(h, x), px(h, y), px(h, w), px(h, height), FALSE);
         SendMessageW(c, WM_SETFONT, (WPARAM)g_font, FALSE);
     };
-    for (int c = 0; c < CATEGORIES; ++c) place(ID_TAB + c, 20 + 156 * c, 18, 148, 54);
+    for (int c = 0; c < CATEGORIES; ++c) place(ID_TAB + c, 20 + 132 * c, 18, 124, 54);
     place(ID_LABEL, 20, 92, 130, 28);
-    place(ID_CHOICE, 158, 92, 206, 560);
-    place(ID_TRY, 376, 91, 104, 30);
-    place(ID_HINT, 376, 92, 104, 28);
-    place(ID_NOTE, 20, 142, 460, 80);
+    place(ID_CHOICE, 158, 92, 266, 560);
+    place(ID_TRY, 436, 91, 104, 30);
+    place(ID_HINT, 436, 92, 104, 28);
+    place(ID_NOTE, 20, 142, 520, 80);
     for (int i = 0; i < kMaxParams; ++i) {
         int y = 136 + 40 * i;
         place(ID_NAME + i, 20, y, 134, 36);
-        place(ID_SLIDER + i, 152, y, 256, 36);
-        place(ID_VALUE + i, 414, y, 66, 36);
+        place(ID_SLIDER + i, 152, y, 316, 36);
+        place(ID_VALUE + i, 474, y, 66, 36);
     }
-    place(ID_RESET, 352, 344, 128, 30);
-    place(ID_STARTUP, 20, 404, 260, 28);
-    place(ID_RESET_ALL, 352, 403, 128, 30);
+    place(ID_RESET, 412, 344, 128, 30);
+    place(ID_STARTUP, 20, 404, 320, 28);
+    place(ID_RESET_ALL, 412, 403, 128, 30);
     setIcons(h);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -557,6 +557,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (LOWORD(w) == ID_TRY) {
                 // Do it to this very window, after giving the engine a moment to get ready, then bring it back.
                 g_trying = g_tuned;
+                g_reopening = g_trying == OPENING ? h : nullptr;
                 g_preview = h;
                 enableTry(h);
                 SetTimer(h, TIMER_TRY, 120, nullptr);
@@ -597,9 +598,9 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 double ms = tuning(g_trying, g_chosen[g_trying]).ms;
                 if (chosen(g_trying).mode == MODE_RANDOM)
                     for (size_t e = 1; e + 1 < g_effects[g_trying].effects.size(); ++e) ms = std::max(ms, tuning(g_trying, (int)e).ms);
-                ShowWindow(h, g_trying == CLOSING ? SW_HIDE : SW_MINIMIZE);
+                ShowWindow(h, g_trying == MINIMIZING ? SW_MINIMIZE : SW_HIDE);
                 g_preview = nullptr;
-                SetTimer(h, TIMER_BACK, (UINT)ms + 350, nullptr);
+                SetTimer(h, TIMER_BACK, g_trying == OPENING ? 400 : (UINT)ms + 350, nullptr);
             } else if (w == TIMER_BACK) {
                 endPreview(h);
                 if (IsIconic(h) || !IsWindowVisible(h)) {
@@ -798,8 +799,8 @@ void loadSettings() {
     int oldMs = GetPrivateProfileIntW(L"Genie", L"DurationMs", 0, ini.c_str());
     for (int c = 0; c < CATEGORIES; ++c) {
         auto& effects = g_effects[c].effects;
-        static const wchar_t* oldKeys[] = {L"MinimizeEffect", L"CloseEffect", L"Wobble"};
-        int old = GetPrivateProfileIntW(L"Genie", oldKeys[c], -1, ini.c_str());
+        static const wchar_t* oldKeys[] = {L"MinimizeEffect", L"CloseEffect", nullptr, L"Wobble"};
+        int old = oldKeys[c] ? (int)GetPrivateProfileIntW(L"Genie", oldKeys[c], -1, ini.c_str()) : -1;
         if (c == CLOSING && old == 4) old = (int)effects.size() - 1;  // Random
         g_chosen[c] = old >= 0 && old < (int)effects.size() ? old : g_effects[c].fallback;
         wchar_t name[64], t[64];

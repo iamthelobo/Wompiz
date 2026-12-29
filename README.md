@@ -9,10 +9,11 @@ A prototype.
   or Ribbons, in and out of the taskbar button.
 - **Closing:** Burn, Explode, Fold, Beam Up, Domino, Dream, Glide, Roll Up, TV Off, Melt, Pixelate, Blinds, Shredder,
   Helix or Code Rain.
+- **Opening:** Zoom, Glide In, Unfold, Unroll, Blinds, Assemble, Burn In, Beam Down, TV On or Code Rain. Off until you pick one.
 - **Dragging:** wobbly windows, in three strengths.
 
-Every effect has its own settings. Minimizing and closing can also be set to Random, a different effect each time; a window
-then comes back with the effect it was minimized with.
+Every effect has its own settings. Minimizing, closing and opening can also be set to Random, a different effect each
+time; a minimized window then comes back with the effect it was minimized with.
 
 Minimizing:
 
@@ -38,7 +39,7 @@ Run `genie.exe`. It sits in the notification area (the icon may be in the overfl
 icon for settings, or right-click it for a menu with Settings and Quit. Starting Genie again while it is
 running also opens the settings.
 
-The settings window has a tab each for minimizing, closing and dragging, which also shows the effect chosen there. In a tab,
+The settings window has a tab each for minimizing, closing, opening and dragging, which also shows the effect chosen there. In a tab,
 pick an effect from the list, or turn it off ("Windows' own", "Off"). Its sliders are below: its length, and what makes it
 look the way it does, such as flame height and colour for Burn. Colour sliders show the colours themselves. "Try it" plays
 the effect on the settings window itself. "Reset this effect" puts one effect back to its defaults, "Reset all effects"
@@ -85,6 +86,13 @@ The code is in `src\`: `main.cpp` is the engine, `effects.h` lists the effects a
 **Closing** works the same way, from the last image of the window, once Windows reports that it is gone. Windows' own closing
 fade still plays underneath.
 
+**Opening** plays a closing effect backwards. Windows reports a window when it is created, usually a little before it is on
+screen. Genie then covers that spot with a picture of what is there already, so the window can appear and be made all but
+transparent without being seen. Its first image starts the effect, and the image stays live while it plays. If a program does not
+answer within 0.6 seconds, or cannot be hidden, its window simply opens. For the picture, Genie has Windows keep the current
+contents of each screen at hand (desktop duplication) while an opening effect is chosen. They stay in graphics memory, and are
+never saved or sent anywhere.
+
 **Dragging:** when a window starts to move, its image is drawn over it on a 4 x 4 grid of weights joined by springs, and the
 real window is made all but transparent (1/255, so that it can still be clicked). The model, and the values used for "Wobbly",
 follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window is shown again.
@@ -105,7 +113,7 @@ Two things are changed while Genie runs, and both are undone when it quits:
   it on for a moment when a window may be maximized, restored down or snapped (title bar, maximize
   button, Win+arrows), so those use the normal Windows animation. If you had turned this setting off
   yourself, it stays off. It is never saved, so signing out also resets it.
-- **Minimized windows, and windows being dragged, are transparent.** A second `genie.exe` process waits for the first to end
+- **Minimized windows, and windows being dragged or opened, are transparent.** A second `genie.exe` process waits for the first to end
   and un-hides them if it crashes. If both are killed, start Genie again or run `genie.exe --repair`.
 
 ## Known limits
@@ -115,6 +123,10 @@ Two things are changed while Genie runs, and both are undone when it quits:
 - Only the title bar drag that Windows itself provides wobbles. Dialogs, windows being resized, and programs running as
   administrator do not.
 - A program closed by other means than its close button (Alt+F4, its menu) may blink for a moment before the effect.
+- A window that opens appears later than it would without an effect, by the length of the effect and about a tenth of a second.
+- The edge or title bar of an opening window may show for one screen refresh before the effect, mostly with always-on-top windows.
+  A program that shows a window it had prepared earlier may flash a little more.
+- When several windows open at the same moment, only one of them gets the effect. Dialogs, and windows on a rotated screen, open as usual.
 - The window's shadow is missing during the animation.
 - Pop-ups that belong to a window appear before the window does on restore.
 - Programs running as administrator minimize with the effect but restore without it.

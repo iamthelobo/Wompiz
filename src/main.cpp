@@ -10,6 +10,8 @@
 //   4. Closing works like minimizing, from the last snapshot, once the window is gone.
 //   5. While a window is dragged it is hidden in the same way, and its snapshot is drawn on a
 //      sheet of springs that follows it.
+//   6. When a window is created, the spot is covered with a picture of what is on screen there, so
+//      that it can appear and be hidden unseen. Its first image then plays a closing effect backwards.
 //
 // Arming changes other apps' windows, so it must always be undone. Each armed window
 // carries a property (kProp) describing how to undo it, and a small guard process
@@ -811,6 +813,116 @@ private:
     ABI::Windows::Graphics::SizeInt32 poolSize_ = {};
 };
 
+// ---------------------------------------------------------------- what is on screen
+
+// Pictures of the screens, kept in graphics memory only. Windows collects changes by itself, so this costs
+// next to nothing until one is asked for, and then has it at once.
+class Desk {
+public:
+    struct Patch {
+        ComPtr<ID3D11ShaderResourceView> srv;
+        RECT rc;
+    };
+
+    bool on() const { return !screens_.empty(); }
+    void stop() { screens_.clear(); }
+
+    bool start(ID3D11Device* dev) {
+        stop();
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        dev->QueryInterface(IID_PPV_ARGS(&dxgi));
+        dxgi->GetAdapter(&adapter);
+        ComPtr<IDXGIOutput> out;
+        for (UINT i = 0; SUCCEEDED(adapter->EnumOutputs(i, out.ReleaseAndGetAddressOf())); ++i) {
+            DXGI_OUTPUT_DESC d;
+            out->GetDesc(&d);
+            ComPtr<IDXGIOutput1> out1;
+            Screen s;
+            s.rc = d.DesktopCoordinates;
+            // The picture of a rotated screen comes unrotated; windows there simply open without an effect.
+            if (d.Rotation > DXGI_MODE_ROTATION_IDENTITY || FAILED(out.As(&out1))) continue;
+            if (check(out1->DuplicateOutput(dev, &s.dup), "DuplicateOutput")) screens_.push_back(s);
+        }
+        return on();
+    }
+
+    // Takes the newest picture of each screen, keeping the one before. False if Windows has ended it, as it
+    // does for a change of resolution or the secure desktop.
+    bool look(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+        for (auto& s : screens_) {
+            DXGI_OUTDUPL_FRAME_INFO info;
+            ComPtr<IDXGIResource> res;
+            HRESULT hr = s.dup->AcquireNextFrame(0, &info, &res);
+            if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+                s.pic[s.cur].seen = nowMs();
+                continue;
+            }
+            if (FAILED(hr)) { stop(); return false; }
+            ComPtr<ID3D11Texture2D> src;
+            if ((info.LastPresentTime.QuadPart || !s.pic[s.cur].tex) && SUCCEEDED(res.As(&src))) {
+                Pic& p = s.pic[s.cur ^ 1];
+                if (!p.tex) {
+                    D3D11_TEXTURE2D_DESC d;
+                    src->GetDesc(&d);
+                    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    d.MiscFlags = 0;
+                    d.Usage = D3D11_USAGE_DEFAULT;
+                    d.CPUAccessFlags = 0;
+                    dev->CreateTexture2D(&d, nullptr, &p.tex);
+                }
+                if (p.tex) {
+                    ctx->CopyResource(p.tex.Get(), src.Get());
+                    LARGE_INTEGER f;
+                    QueryPerformanceFrequency(&f);
+                    p.drawn = info.LastPresentTime.QuadPart * 1000.0 / f.QuadPart;
+                    s.cur ^= 1;
+                }
+            }
+            s.pic[s.cur].seen = nowMs();
+            s.dup->ReleaseFrame();
+        }
+        return true;
+    }
+
+    // Cuts an area out of the pictures, as it was before a moment if that is known. False if part of it is missing.
+    bool cut(ID3D11Device* dev, ID3D11DeviceContext* ctx, const RECT& area, double before, std::vector<Patch>& out) {
+        out.clear();
+        for (auto& s : screens_) {
+            Patch patch;
+            if (!IntersectRect(&patch.rc, &area, &s.rc)) continue;
+            const Pic &now = s.pic[s.cur], &last = s.pic[s.cur ^ 1];
+            const Pic& p = now.drawn < before || !last.tex || last.seen < before - 50 ? now : last;
+            if (!p.tex) return false;
+            D3D11_TEXTURE2D_DESC d;
+            p.tex->GetDesc(&d);
+            D3D11_BOX box = {UINT(patch.rc.left - s.rc.left), UINT(patch.rc.top - s.rc.top), 0,
+                             UINT(patch.rc.right - s.rc.left), UINT(patch.rc.bottom - s.rc.top), 1};
+            if (box.right > d.Width || box.bottom > d.Height) return false;
+            d.Width = width(patch.rc);
+            d.Height = height(patch.rc);
+            ComPtr<ID3D11Texture2D> t;
+            if (FAILED(dev->CreateTexture2D(&d, nullptr, &t)) || FAILED(dev->CreateShaderResourceView(t.Get(), nullptr, &patch.srv))) return false;
+            ctx->CopySubresourceRegion(t.Get(), 0, 0, 0, 0, p.tex.Get(), 0, &box);
+            out.push_back(patch);
+        }
+        return !out.empty();
+    }
+
+private:
+    struct Pic {
+        ComPtr<ID3D11Texture2D> tex;
+        double drawn = 0, seen = 0;  // when it went on screen, and when it was last known to be still there
+    };
+    struct Screen {
+        RECT rc = {};
+        ComPtr<IDXGIOutputDuplication> dup;
+        Pic pic[2];
+        int cur = 0;
+    };
+    std::vector<Screen> screens_;
+};
+
 // ---------------------------------------------------------------- the app
 
 struct Anim {
@@ -840,6 +952,35 @@ struct Ghost {
     float seed;
     double p = 0, last = 0, begun = 0, worst = 0;
     int frames = 0;
+};
+
+// Hides a window from another thread, because that waits until the window's program answers.
+struct Hiding {
+    enum { WAITING, HIDDEN, REFUSED };
+    std::atomic<int> state{WAITING};
+    std::atomic<bool> cancelled{false};
+};
+
+// A window that is opening.
+struct Entrance {
+    HWND h;
+    double since;                      // when it was created or, if that went unseen, shown
+    double shown = 0, hidden = 0, begun = 0, handover = 0, last = 0, worst = 0;
+    RECT at = {};                      // where it was when it was covered
+    std::vector<Desk::Patch> before;   // what was on screen there
+    std::shared_ptr<Hiding> hiding;
+    Tuning tune;
+    double p = 1;
+    float seed = 0;
+    unsigned version = 0;
+    int frames = 0;
+};
+
+// A window that Windows counts as shown but still keeps off the screen, as it does with Store apps that are starting.
+struct Veiled {
+    HWND h;
+    double since;
+    std::shared_ptr<Hiding> hiding;
 };
 
 // Sixteen weights in a 4 x 4 grid, joined by springs, with the one nearest the pointer pinned to the
@@ -920,7 +1061,7 @@ struct Event { DWORD id; HWND h; DWORD time; };
 static std::vector<Event> g_events;
 
 static void CALLBACK onWinEvent(HWINEVENTHOOK, DWORD id, HWND h, LONG obj, LONG child, DWORD, DWORD time) {
-    if (id == EVENT_OBJECT_SHOW) return;
+    if ((id == EVENT_OBJECT_SHOW || id == EVENT_OBJECT_CREATE) && (!enabled(OPENING) || !h || GetAncestor(h, GA_ROOT) != h)) return;
     if (obj == OBJID_WINDOW && child == CHILDID_SELF && h) g_events.push_back({id, h, time});
 }
 
@@ -929,6 +1070,7 @@ public:
     Renderer gfx;
     Capture cap;
     TaskbarLocator bar;
+    Desk desk;
 
     bool init(HINSTANCE inst) {
         if (!gfx.init(inst) || !cap.init(gfx.dev.Get())) return false;
@@ -943,6 +1085,9 @@ public:
     }
 
     void shutdown() {
+        if (entrance_) stopEntrance();
+        for (auto& v : veiled_) v.hiding->cancelled = true;
+        watchOpening(false);
         arming_.clear();  // waits for any that are still running
         cap.stop();
         bar.stop();
@@ -963,7 +1108,12 @@ public:
             }
             else if (e.id == EVENT_SYSTEM_MOVESIZESTART) dragStarted(e.h);
             else if (e.id == EVENT_SYSTEM_MOVESIZEEND) dragEnded(e.h);
-            else if (e.id == EVENT_OBJECT_HIDE || e.id == EVENT_OBJECT_DESTROY) closing(e.h);
+            else if (e.id == EVENT_OBJECT_CREATE) created(e.h);
+            else if (e.id == EVENT_OBJECT_SHOW) showing(e.h);
+            else if (e.id == EVENT_OBJECT_HIDE || e.id == EVENT_OBJECT_DESTROY) {
+                gone(e.h);
+                closing(e.h);
+            }
             else if (e.id == EVENT_SYSTEM_MINIMIZESTART) minimizing(e.h, e.time);
             else if (e.id == EVENT_SYSTEM_MINIMIZEEND) restoring(e.h);
         }
@@ -1000,6 +1150,7 @@ public:
         HWND active = cap.hwnd;
         if (HWND p = g_preview) {  // the "Try it" button
             n.ready = true;
+            if (g_reopening == p) return n;
             n.pressed = p;
             n.closing = true;
             return n;
@@ -1094,18 +1245,19 @@ public:
         if (cap.hwnd == cover_) grab();  // keep it live
     }
 
-    bool animating() const { return !anims_.empty() || !ghosts_.empty() || wobble_; }
+    bool animating() const { return !anims_.empty() || !ghosts_.empty() || wobble_ || entrance_; }
     bool drawing() const { return animating() || cover_; }
     // A cover only needs drawing when its image changes, which leaves time to watch the keys closely.
     // A dragged window that is being held still does not need drawing either.
     bool needsFrame() {
-        return !anims_.empty() || !ghosts_.empty() || (wobble_ && wobbleMoving()) || (cover_ && snaps_[cover_].version != coverDrawn_);
+        return !anims_.empty() || !ghosts_.empty() || entrance_ || (wobble_ && wobbleMoving()) || (cover_ && snaps_[cover_].version != coverDrawn_);
     }
-    LONGLONG waitTime() const { return drag_ || hint_.pressed || hint_.resizing || cover_ ? 1 : hint_.ready ? 4 : 33; }  // ms
+    LONGLONG waitTime() const { return drag_ || hint_.pressed || hint_.resizing || cover_ || !expected_.empty() || !veiled_.empty() ? 1 : hint_.ready ? 4 : 33; }  // ms
 
     // Housekeeping about 30 times a second.
     void poll() {
         double t = nowMs();
+        expecting(t);
         if (t - lastPoll_ < 30) return;
         lastPoll_ = t;
 
@@ -1120,7 +1272,7 @@ public:
             }
             // Never leave a window hidden once it is no longer minimized. This can notice a restore
             // before its event arrives; the event then finds the animation already running.
-            if (!find(h) && !IsIconic(h) && GetPropW(h, kProp) && g_wobbling != h) {
+            if (!find(h) && !IsIconic(h) && GetPropW(h, kProp) && g_wobbling != h && !(entrance_ && entrance_->h == h)) {
                 if (IsWindowVisible(h)) restoring(h);
                 else disarm(h);
             }
@@ -1136,6 +1288,7 @@ public:
 
         // Starting a capture takes tens of milliseconds, so never do it during an animation.
         if (drawing()) return;
+        watchOpening(enabled(OPENING) && !fullscreen(GetForegroundWindow()));
         if (g_alwaysReady && !fullscreen(GetForegroundWindow())) warmUntil_ = t + 500;
         gfx.warm(t < warmUntil_);
         if (drag_) return;  // stay with that window
@@ -1185,6 +1338,8 @@ public:
         double t = nowMs();
         if (lastFrameEnd_) g_worst.other = std::max(g_worst.other, t - lastFrameEnd_);
         std::vector<Renderer::Item> items;
+        if (entrance_) coverEntrance(t, items);  // first, so that it is behind everything else
+        size_t covers = items.size();
         for (auto& a : anims_) {
             advance(a, t);
             if (!a.waiting) items.push_back(item(a.srv.Get(), a.win, a.tgt, a.p, a.tune));
@@ -1202,6 +1357,10 @@ public:
             items.push_back(i);
         }
         if (wobble_) wobbleFrame(t, items);
+        if (entrance_) {
+            entranceFrame(t, items);
+            if (!entrance_) items.erase(items.begin(), items.begin() + covers);  // it ended, and its pictures went with it
+        }
         if (cover_) {
             Snapshot& c = snaps_[cover_];
             items.push_back({c.srv.Get(), c.rect, c.rect, 0.0});
@@ -1247,9 +1406,13 @@ public:
     }
 
 private:
+    void tidyArming() {
+        std::erase_if(arming_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+    }
+
     void armLater(HWND h) {
         if (GetPropW(h, kProp)) return;
-        std::erase_if(arming_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+        tidyArming();
         arming_.push_back(std::async(std::launch::async, [h] {
             for (int i = 0; i < 15 && !IsIconic(h); ++i) Sleep(2);  // the event can come slightly early
             if (!arm(h)) logf("did not arm %p (restored already, elevated, or custom layered)", (void*)h);
@@ -1339,6 +1502,7 @@ private:
         if (it == snaps_.end()) return;
         bool exists = IsWindow(h);
         if (exists && IsWindowVisible(h)) return;
+        if (g_reopening == h) it->second.shown = false;  // only to show how it opens
         for (auto& g : ghosts_)
             if (g.h == h) {  // already on its way out
                 it->second.shown = false;
@@ -1368,9 +1532,255 @@ private:
         logf("close %p: %ls, covered=%d", (void*)h, g_effects[CLOSING].effects[style].name, covered);
     }
 
+    // ---- opening
+
+    // Windows reports a window when it is created and again just after it is shown. By then it can already be on
+    // screen for a moment, and hiding it means waiting for its program, which is busy starting. So the spot is
+    // covered beforehand with a picture of what is there anyway, and uncovered once the window is hidden.
+
+    void watchOpening(bool on) {
+        double t = nowMs();
+        if (on && !desk.on() && t >= deskRetry_) {
+            deskRetry_ = t + 2000;
+            if (desk.start(gfx.dev.Get()) && !createHook_)
+                createHook_ = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, nullptr, onWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+        } else if (!on && (desk.on() || createHook_)) {
+            desk.stop();
+            if (createHook_) UnhookWinEvent(createHook_);
+            createHook_ = nullptr;
+            expected_.clear();
+        }
+    }
+
+    // Like eligible(), but for a window that may not be visible yet.
+    static bool openable(HWND h, bool hiddenByUs = false) {
+        if (!IsWindow(h) || GetAncestor(h, GA_ROOT) != h || IsIconic(h) || (!hiddenByUs && GetPropW(h, kProp))) return false;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        std::wstring c = className(h);
+        if (pid == GetCurrentProcessId() && c != kSettingsClass) return false;
+        LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || !(style & WS_MINIMIZEBOX)) return false;
+        DWORD affinity = 0;
+        if (GetWindowDisplayAffinity(h, &affinity) && affinity != WDA_NONE) return false;
+        RECT r;  // Store apps only get their real size later
+        return c != L"Windows.UI.Core.CoreWindow" && GetWindowRect(h, &r) && !fullscreen(h) &&
+               (cloaked(h) || (width(r) >= 160 && height(r) >= 100));
+    }
+
+    static bool cloaked(HWND h) {
+        DWORD c = 0;
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &c, sizeof c);
+        return c != 0;
+    }
+
+    void created(HWND h) {
+        if (!desk.on() || cloaked(h) || !openable(h)) return;
+        double t = nowMs();
+        expected_.push_back({h, t});
+        if (!desk.look(gfx.dev.Get(), gfx.ctx.Get())) return;
+        if (entrance_ && entrance_->shown) return;  // one at a time
+        Entrance e = {h, t};
+        if (coverSpot(e, t)) enter(e);
+    }
+
+    void showing(HWND h) {
+        std::erase_if(expected_, [&](auto& e) { return e.first == h; });
+        bool again = g_reopening == h;
+        if (again) g_reopening = nullptr;
+        if (!desk.on() || !enabled(OPENING) || (entrance_ && entrance_->shown)) return;
+        bool ready = entrance_ && entrance_->h == h;
+        auto hid = hidden_.find(h);
+        // Some programs hide and show a window just to change something about it.
+        if (!openable(h) || !IsWindowVisible(h) || find(h) || (!again && hid != hidden_.end() && nowMs() - hid->second < 500)) {
+            if (ready) stopEntrance();
+            return;
+        }
+        double t = nowMs();
+        if (cloaked(h)) {  // a Store app: Windows shows it to us some time before anyone can see it
+            if (ready) stopEntrance();
+            veiled_.push_back({h, t, hideNew(h)});
+            return;
+        }
+        RECT r;
+        GetWindowRect(h, &r);
+        if (!ready || !EqualRect(&r, &entrance_->at)) {
+            Entrance e = {h, t};
+            if (!desk.look(gfx.dev.Get(), gfx.ctx.Get()) || !coverSpot(e, t - 5)) {
+                if (ready) stopEntrance();
+                return;
+            }
+            enter(e);
+        }
+        perform(t, hideNew(h), ready ? "covered in time" : "covered when shown");
+    }
+
+    // Everything but the cover, which must be up by now if it is needed.
+    void perform(double t, std::shared_ptr<Hiding> hiding, const char* how) {
+        HWND h = entrance_->h;
+        gfx.raise();
+        cover_ = nullptr;  // from the click that started the program
+        Entrance& e = *entrance_;
+        e.shown = t;
+        int style = std::max(1, pick(OPENING));  // it may be switched off at any moment
+        e.tune = tuning(OPENING, style);
+        e.seed = (float)std::fmod(t, 997.0) / 997.f;
+        e.hiding = hiding;
+        Snapshot& s = snaps_[h];
+        s.shown = false;
+        e.version = s.version;
+        if (!cap.start(h)) { stopEntrance(); return; }
+        logf("open %p: %ls, %s", (void*)h, g_effects[OPENING].effects[style].name, how);
+    }
+
+    std::shared_ptr<Hiding> hideNew(HWND h) {
+        auto w = std::make_shared<Hiding>();
+        tidyArming();
+        arming_.push_back(std::async(std::launch::async, [h, w] {
+            // Not while holding the lock: a program that is slow to start would hold up every other window.
+            DWORD_PTR answer;
+            bool ok = SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 600, &answer);
+            std::lock_guard<std::mutex> l(g_armLock);
+            w->state = ok && !w->cancelled && hide(h, 1) ? Hiding::HIDDEN : Hiding::REFUSED;
+        }));
+        return w;
+    }
+
+    // The window was hidden or closed.
+    void gone(HWND h) {
+        std::erase_if(expected_, [&](auto& e) { return e.first == h; });
+        if (!enabled(OPENING)) return;
+        if (entrance_ && entrance_->h == h && (!IsWindow(h) || !IsWindowVisible(h))) stopEntrance();
+        double t = nowMs();
+        std::erase_if(hidden_, [&](auto& e) { return t - e.second > 1000; });
+        if (IsWindow(h) && GetAncestor(h, GA_ROOT) == h) hidden_[h] = t;
+    }
+
+    bool coverSpot(Entrance& e, double before) {
+        GetWindowRect(e.h, &e.at);
+        RECT area = e.at;
+        int shadow = MulDiv(50, GetDpiForWindow(e.h), 96);
+        InflateRect(&area, shadow, shadow);
+        return desk.cut(gfx.dev.Get(), gfx.ctx.Get(), area, before, e.before);
+    }
+
+    // Puts the cover up at once, rather than with the next frame.
+    void enter(Entrance& e) {
+        bool busy = animating();
+        entrance_ = std::move(e);
+        wasAnimating_ = true;
+        if (busy) return;
+        std::vector<Renderer::Item> items;
+        coverEntrance(nowMs(), items);
+        gfx.frame(items);
+    }
+
+    void coverEntrance(double t, std::vector<Renderer::Item>& items) {
+        Entrance& e = *entrance_;
+        if (e.hidden && t - e.hidden > 40) return;  // the window is out of sight by now
+        for (auto& b : e.before) items.push_back({b.srv.Get(), b.rc, b.rc, 0.0});
+        if (e.shown) gfx.raise();  // an always-on-top window comes up above us
+    }
+
+    void entranceFrame(double t, std::vector<Renderer::Item>& items) {
+        Entrance& e = *entrance_;
+        if (!e.shown) {
+            // It may never be shown, and what is behind it should not stand still for long.
+            if (t - e.since > 400) entrance_.reset();
+            return;
+        }
+        if (e.handover) {
+            if (t - e.handover > 80) {
+                logf("open done: %d frames, slowest %.1f ms", e.frames, e.worst);
+                if (cap.hwnd == e.h) cap.stop();
+                holdCapture_ = t + 200;
+                entrance_.reset();
+                return;
+            }
+        } else if (e.hiding->state == Hiding::REFUSED) {
+            logf("open %p: it cannot be hidden, or does not answer", (void*)e.h);
+            stopEntrance();
+            return;
+        }
+        Snapshot& s = snaps_[e.h];
+        RECT r;
+        if (!e.hidden && e.hiding->state == Hiding::HIDDEN) e.hidden = t;
+        if (!e.handover) {
+            unsigned was = s.version;
+            cap.update(gfx.dev.Get(), gfx.ctx.Get(), s);
+            if (s.version != was) gfx.ctx->GenerateMips(s.srv.Get());
+        }
+        if (!visibleRect(e.h, r)) { stopEntrance(); return; }
+        if (!e.begun) {
+            if (e.hidden && s.version != e.version && !cloaked(e.h)) e.begun = e.last = t;
+            else if (t - e.shown > (e.hidden ? 1500 : 700)) {
+                logf("open %p: no image came", (void*)e.h);
+                stopEntrance();
+            }
+            if (!entrance_ || !e.begun) return;
+        }
+        s.rect = r;
+        s.used = t;
+        double dt = t - e.last;
+        e.last = t;
+        if (e.frames++ > 1) e.worst = std::max(e.worst, dt);
+        e.p = std::max(0.0, e.p - std::min(dt, 50.0) / e.tune.ms);
+        RECT small = r;  // what Zoom grows from
+        InflateRect(&small, -width(r) * 3 / 10, -height(r) * 3 / 10);
+        auto i = item(s.srv.Get(), r, e.tune.mode == MODE_ZOOM ? small : r, e.p, e.tune);
+        i.time = (t - e.begun) / 1000;
+        i.seed = e.seed;
+        items.push_back(i);
+        if (e.p <= 0 && !e.handover) {
+            e.handover = t;
+            s.shown = true;
+            raiseSoon_ = true;  // keep the image over the real window while it repaints
+            letGo(e.h, *e.hiding);
+        }
+    }
+
+    // Shows the window again. That waits for its program too.
+    void letGo(HWND h, Hiding& hiding) {
+        hiding.cancelled = true;
+        tidyArming();
+        arming_.push_back(std::async(std::launch::async, [h] { disarm(h); }));
+    }
+
+    void stopEntrance() {
+        HWND h = entrance_->h;
+        if (entrance_->shown && !entrance_->handover) {
+            if (entrance_->hiding) letGo(h, *entrance_->hiding);
+            if (cap.hwnd == h) cap.stop();
+            holdCapture_ = nowMs() + 200;
+            if (auto s = snaps_.find(h); s != snaps_.end() && !s->second.srv) snaps_.erase(s);
+        }
+        entrance_.reset();
+        if (!animating() && !cover_) gfx.frame({});
+    }
+
+    // While a created window has yet to be shown, keep a recent picture at hand.
+    void expecting(double t) {
+        for (size_t i = 0; i < veiled_.size();) {
+            Veiled v = veiled_[i];
+            bool out = !cloaked(v.h);
+            if (!out && t - v.since < 3000 && IsWindow(v.h)) { ++i; continue; }
+            veiled_.erase(veiled_.begin() + i);
+            if (!out || !enabled(OPENING) || entrance_ || !IsWindowVisible(v.h) || !openable(v.h, true)) {
+                letGo(v.h, *v.hiding);
+                continue;
+            }
+            entrance_ = Entrance{v.h, t};
+            wasAnimating_ = true;
+            perform(t, v.hiding, "not on screen yet");
+        }
+        std::erase_if(expected_, [&](auto& e) { return t - e.second > 2000 || !IsWindow(e.first); });
+        if (!expected_.empty() && desk.on()) desk.look(gfx.dev.Get(), gfx.ctx.Get());
+    }
+
     // ---- dragging
 
     void dragStarted(HWND h) {
+        if (entrance_) stopEntrance();  // both need the capture
         if (!enabled(DRAGGING) || rigid_.count(h) || find(h) || !eligible(h) || !visibleRect(h, dragRect_)) return;
         drag_ = h;
         dragSeen_ = nowMs();
@@ -1504,6 +1914,7 @@ private:
     // ---- minimizing and restoring
 
     void minimizing(HWND h, DWORD time) {
+        if (entrance_ && entrance_->h == h) stopEntrance();
         if (drag_ == h) drag_ = nullptr;
         if (wobble_ && wobble_->h == h) stopWobble();
         if (auto s = snaps_.find(h); s != snaps_.end()) s->second.shown = false;
@@ -1637,6 +2048,12 @@ private:
     bool wasAnimating_ = false;
     std::vector<Ghost> ghosts_;
     std::optional<Wobble> wobble_;
+    std::optional<Entrance> entrance_;
+    std::vector<std::pair<HWND, double>> expected_;  // created, but not shown yet
+    std::vector<Veiled> veiled_;
+    std::map<HWND, double> hidden_;                  // hidden a moment ago
+    HWINEVENTHOOK createHook_ = nullptr;
+    double deskRetry_ = 0;
     HWND drag_ = nullptr;      // window being moved or resized by the user
     RECT dragRect_ = {};
     double dragSeen_ = 0;
@@ -1753,8 +2170,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         HWINEVENTHOOK hook3 = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, nullptr, onWinEvent, 0, 0,
                                               WINEVENT_OUTOFCONTEXT);
         HWINEVENTHOOK hook4 = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr, onWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
-        logf("running, effects: %ls, %ls, %ls; system minimize animation was %d", chosen(MINIMIZING).name, chosen(CLOSING).name,
-             chosen(DRAGGING).name, minAnimate);
+        logf("running, effects: %ls, %ls, %ls, %ls; system minimize animation was %d", chosen(MINIMIZING).name, chosen(CLOSING).name,
+             chosen(OPENING).name, chosen(DRAGGING).name, minAnimate);
         srand(GetTickCount());
 
         HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -1764,7 +2181,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
-            if (g_displayChanged.exchange(false)) app.gfx.displayChanged();
+            if (g_displayChanged.exchange(false)) {
+                app.gfx.displayChanged();
+                app.desk.stop();  // comes back by itself
+            }
             app.handleEvents();
             app.watch();
             app.poll();

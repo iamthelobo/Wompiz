@@ -24,7 +24,7 @@ struct Effect {
     const wchar_t* note = L"";  // shown when there is nothing to tune
 };
 
-enum { MINIMIZING, CLOSING, DRAGGING, CATEGORIES };
+enum { MINIMIZING, CLOSING, OPENING, DRAGGING, CATEGORIES };
 inline constexpr int kMaxParams = 5, kMaxEffects = 24;
 
 struct Category {
@@ -140,6 +140,47 @@ inline const Category g_effects[CATEGORIES] = {
             {L"Brightness", L"Brightness", 20, 200, 100, 1, AS_PERCENT}}},
         {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the other effects in the list, a different one each time, each with its own settings."},
     }},
+    // The closing effects played backwards, and shorter: here one is waiting for the window.
+    {L"Opening", L"&Opening", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Windows open as usual. Pick an effect to have new windows appear with it."},
+        {L"Zoom", L"Zoom", MODE_ZOOM, {lengthOf(0.3f), fadeFrom(20)}},
+        {L"Glide", L"Glide In", MODE_GLIDE, {lengthOf(0.35f), fadeFrom(10),
+            {L"Distance", L"Distance", -100, 200, 70, 1, AS_PERCENT},
+            {L"Tilt", L"Tilt", -90, 90, 45, 1, AS_DEGREES}}},
+        {L"Unfold", L"Unfold", MODE_FOLD, {lengthOf(0.4f),
+            {L"Folds", L"Folds", 2, 24, 8, 1, AS_COUNT},
+            {L"Depth", L"Depth", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"Unroll", L"Unroll", MODE_ROLL, {lengthOf(0.45f),
+            {L"Size", L"Roll size", 6, 100, 26, 1, AS_PIXELS}}},
+        {L"Blinds", L"Blinds", MODE_BLINDS, {lengthOf(0.4f),
+            {L"Slats", L"Slats", 2, 60, 14, 1, AS_COUNT},
+            {L"Stagger", L"One after another", 0, 90, 40, 1, AS_PERCENT},
+            {L"Depth", L"Depth", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"Assemble", L"Assemble", MODE_EXPLODE, {lengthOf(0.5f, 5),
+            {L"Pieces", L"Pieces across", 3, 60, 18, 1, AS_COUNT},
+            {L"Force", L"Force", 10, 300, 100, 1, AS_PERCENT},
+            {L"Gravity", L"Gravity", 0, 300, 100, 1, AS_PERCENT},
+            {L"Tumble", L"Tumbling", 0, 300, 100, 1, AS_PERCENT}}},
+        {L"BurnIn", L"Burn In", MODE_BURN, {lengthOf(0.6f, 5),
+            {L"Flames", L"Flame height", 20, 400, 135, 1, AS_PIXELS},
+            {L"Ragged", L"Ragged edge", 0, 400, 150, 1, AS_PIXELS},
+            hueOf(L"Flame colour", 0xFF8014)}},
+        {L"BeamDown", L"Beam Down", MODE_BEAM, {lengthOf(0.6f, 5),
+            {L"Beams", L"Beams", 4, 150, 45, 1, AS_COUNT},
+            hueOf(L"Beam colour", 0x1F73FF),
+            {L"Brightness", L"Brightness", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"TvOn", L"TV On", MODE_TV, {lengthOf(0.4f),
+            {L"Line", L"Line thickness", 1, 30, 4, 1, AS_PIXELS},
+            {L"Glow", L"Glow", 0, 200, 100, 1, AS_PERCENT},
+            {L"Scanlines", L"Scan lines", 0, 100, 40, 1, AS_PERCENT},
+            hueOf(L"Light colour", 0x99D9FF)}},
+        {L"CodeRain", L"Code Rain", MODE_RAIN, {lengthOf(0.7f, 5),
+            {L"Size", L"Character size", 6, 60, 16, 1, AS_PIXELS},
+            {L"Trail", L"Trail length", 5, 150, 60, 1, AS_PERCENT},
+            hueOf(L"Colour", 0x1AF24D),
+            {L"Brightness", L"Brightness", 20, 200, 100, 1, AS_PERCENT}}},
+        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the other effects in the list, a different one each time, each with its own settings."},
+    }},
     {L"Dragging", L"&Dragging", 2, {
         {L"Off", L"Off", MODE_NONE, {}, L"Windows move as usual."},
         {L"Gentle", L"Gentle wobble", MODE_WOBBLE, springs(10, 5.5f)},
@@ -149,7 +190,7 @@ inline const Category g_effects[CATEGORIES] = {
 };
 
 // What the user has chosen. Written by the settings window, read by the engine.
-inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 2};
+inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 0, 2};
 inline std::atomic<float> g_value[CATEGORIES][kMaxEffects][kMaxParams];
 
 inline const Effect& chosen(int category) { return g_effects[category].effects[g_chosen[category]]; }

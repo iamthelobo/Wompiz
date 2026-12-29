@@ -15,6 +15,8 @@ inline std::atomic<bool> g_running{true};
 inline std::atomic<bool> g_displayChanged{false};
 inline std::atomic<HWND> g_preview{nullptr};          // window about to minimize or close itself, to show the effect
 
+inline std::atomic<HWND> g_reopening{nullptr};        // window about to hide and open again, to show the opening effect
+
 int repairAll();        // main.cpp
 void loadSettings();    // reads genie.ini, next to genie.exe
 bool startsWithWindows();
