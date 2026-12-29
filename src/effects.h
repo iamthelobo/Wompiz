@@ -1,0 +1,173 @@
+// Every effect and everything about it that can be tuned. The engine, the settings window and
+// genie.ini all go by this table, so adding an effect means adding a line here and drawing it in shaders.h.
+#pragma once
+#include <atomic>
+#include <vector>
+
+enum Mode { MODE_NONE = -1, MODE_GENIE, MODE_LAMP, MODE_ZOOM, MODE_SPIN, MODE_WOBBLE, MODE_BURN, MODE_EXPLODE, MODE_FOLD,
+            MODE_FLIP, MODE_SWIRL, MODE_DREAM, MODE_BEAM, MODE_DOMINO, MODE_GLIDE, MODE_ROLL, MODE_PLANE, MODE_BOUNCE, MODE_RIBBONS, MODE_TV, MODE_MELT, MODE_PIXELATE, MODE_BLINDS, MODE_SHRED,
+            MODE_HELIX, MODE_RAIN, MODE_RANDOM };
+
+enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES };
+
+struct Param {
+    const wchar_t *key, *label;
+    float lo, hi, def, step;
+    Unit unit;
+};
+
+struct Effect {
+    const wchar_t *key, *name;
+    Mode mode;
+    std::vector<Param> params;  // the length, if it has one, comes first; the shader gets the rest as k.xyzw
+    const wchar_t* note = L"";  // shown when there is nothing to tune
+};
+
+enum { MINIMIZING, CLOSING, DRAGGING, CATEGORIES };
+inline constexpr int kMaxParams = 5, kMaxEffects = 24;
+
+struct Category {
+    const wchar_t *key, *label;
+    int fallback;
+    std::vector<Effect> effects;  // the first always means "leave it to Windows"
+};
+
+inline Param lengthOf(float seconds, float longest = 3) { return {L"Length", L"Length", 0.1f, longest, seconds, 0.01f, AS_SECONDS}; }
+inline Param fadeFrom(float percent) { return {L"Fade", L"Start fading at", 0, 95, percent, 1, AS_PERCENT}; }
+inline std::vector<Param> springs(float stiffness, float friction) {
+    return {{L"Stiffness", L"Stiffness", 0.5f, 20, stiffness, 0.1f, AS_DECIMAL},
+            {L"Friction", L"Friction", 0.3f, 12, friction, 0.1f, AS_DECIMAL},
+            {L"SeeThrough", L"See-through", 0, 80, 0, 1, AS_PERCENT},
+            {L"Shadow", L"Shadow", 0, 200, 100, 1, AS_PERCENT}};
+}
+
+inline const Category g_effects[CATEGORIES] = {
+    {L"Minimizing", L"&Minimizing", 1, {
+        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Windows' own animation is used. There is nothing to tune."},
+        {L"Genie", L"Genie", MODE_GENIE, {lengthOf(0.45f),
+            {L"Bend", L"Bend before sliding", 0, 60, 25, 1, AS_PERCENT},
+            {L"Tip", L"Width at the button", 30, 300, 100, 1, AS_PERCENT},
+            {L"Curve", L"Curve", 50, 200, 100, 1, AS_PERCENT}}},
+        {L"MagicLamp", L"Magic Lamp", MODE_LAMP, {lengthOf(0.45f),
+            {L"WaveSize", L"Wave size", 0, 200, 60, 1, AS_PIXELS},
+            {L"Waves", L"Number of waves", 0.5f, 5, 1.6f, 0.1f, AS_DECIMAL},
+            {L"WaveSpeed", L"Wave speed", 0, 5, 1.5f, 0.1f, AS_DECIMAL}}},
+        {L"Zoom", L"Zoom", MODE_ZOOM, {lengthOf(0.45f), fadeFrom(75),
+            {L"Arc", L"Curved path", -100, 100, 0, 1, AS_PERCENT}}},
+        {L"Spin", L"Spin", MODE_SPIN, {lengthOf(0.45f), fadeFrom(75),
+            {L"Turns", L"Turns", -5, 5, 1, 0.5f, AS_TURNS}}},
+        {L"Flip", L"Flip", MODE_FLIP, {lengthOf(0.6f), fadeFrom(75),
+            {L"Flips", L"Flips", 0.5f, 5, 1, 0.5f, AS_TURNS},
+            {L"Depth", L"Depth", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"Swirl", L"Swirl", MODE_SWIRL, {lengthOf(0.65f), fadeFrom(80),
+            {L"Twist", L"Twist", -4, 4, 1.2f, 0.1f, AS_TURNS}}},
+        {L"Dream", L"Dream", MODE_DREAM, {lengthOf(0.6f), fadeFrom(30),
+            {L"WaveSize", L"Wave size", 0, 150, 45, 1, AS_PIXELS},
+            {L"Waves", L"Number of waves", 0.5f, 8, 3, 0.1f, AS_DECIMAL}}},
+        {L"PaperPlane", L"Paper Plane", MODE_PLANE, {lengthOf(1.1f, 5),
+            {L"Folding", L"Time spent folding", 10, 80, 45, 1, AS_PERCENT},
+            {L"Arc", L"Curved path", -100, 100, 35, 1, AS_PERCENT},
+            {L"Size", L"Size of the plane", 10, 100, 45, 1, AS_PERCENT}}},
+        {L"Bounce", L"Bounce", MODE_BOUNCE, {lengthOf(0.9f), fadeFrom(85),
+            {L"Hops", L"Hops", 1, 8, 3, 1, AS_COUNT},
+            {L"Height", L"Height", 0, 200, 60, 1, AS_PERCENT},
+            {L"Squash", L"Squash", 0, 150, 60, 1, AS_PERCENT}}},
+        {L"Ribbons", L"Ribbons", MODE_RIBBONS, {lengthOf(0.8f),
+            {L"Strips", L"Ribbons", 2, 80, 24, 1, AS_COUNT},
+            {L"Stagger", L"One after another", 0, 90, 50, 1, AS_PERCENT},
+            {L"Flutter", L"Flutter", 0, 300, 60, 1, AS_PERCENT}}},
+        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the effects above, a different one each time, tuned as you set it there. A window comes back the way it went."},
+    }},
+    {L"Closing", L"&Closing", 1, {
+        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Windows' own animation is used. There is nothing to tune."},
+        {L"Burn", L"Burn", MODE_BURN, {lengthOf(1, 5),
+            {L"Flames", L"Flame height", 20, 400, 135, 1, AS_PIXELS},
+            {L"Ragged", L"Ragged edge", 0, 400, 150, 1, AS_PIXELS},
+            {L"Colour", L"Flame colour", 0, 360, 0, 1, AS_DEGREES}}},
+        {L"Explode", L"Explode", MODE_EXPLODE, {lengthOf(0.8f, 5),
+            {L"Pieces", L"Pieces across", 3, 60, 18, 1, AS_COUNT},
+            {L"Force", L"Force", 10, 300, 100, 1, AS_PERCENT},
+            {L"Gravity", L"Gravity", 0, 300, 100, 1, AS_PERCENT},
+            {L"Tumble", L"Tumbling", 0, 300, 100, 1, AS_PERCENT}}},
+        {L"Fold", L"Fold", MODE_FOLD, {lengthOf(0.5f),
+            {L"Folds", L"Folds", 2, 24, 8, 1, AS_COUNT},
+            {L"Depth", L"Depth", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"BeamUp", L"Beam Up", MODE_BEAM, {lengthOf(1, 5),
+            {L"Beams", L"Beams", 4, 150, 45, 1, AS_COUNT},
+            {L"Colour", L"Beam colour", 0, 360, 0, 1, AS_DEGREES},
+            {L"Brightness", L"Brightness", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"Domino", L"Domino", MODE_DOMINO, {lengthOf(1.1f, 5),
+            {L"Tiles", L"Tiles across", 2, 40, 12, 1, AS_COUNT},
+            {L"Stagger", L"One after another", 0, 90, 60, 1, AS_PERCENT},
+            {L"Gravity", L"Gravity", 10, 300, 100, 1, AS_PERCENT}}},
+        {L"Dream", L"Dream", MODE_DREAM, {lengthOf(0.8f), fadeFrom(10),
+            {L"WaveSize", L"Wave size", 0, 150, 60, 1, AS_PIXELS},
+            {L"Waves", L"Number of waves", 0.5f, 8, 3, 0.1f, AS_DECIMAL}}},
+        {L"Glide", L"Glide", MODE_GLIDE, {lengthOf(0.5f), fadeFrom(10),
+            {L"Distance", L"Distance", -100, 200, 70, 1, AS_PERCENT},
+            {L"Tilt", L"Tilt", -90, 90, 45, 1, AS_DEGREES}}},
+        {L"RollUp", L"Roll Up", MODE_ROLL, {lengthOf(0.7f),
+            {L"Size", L"Roll size", 6, 100, 26, 1, AS_PIXELS}}},
+        {L"TvOff", L"TV Off", MODE_TV, {lengthOf(0.6f),
+            {L"Line", L"Line thickness", 1, 30, 4, 1, AS_PIXELS},
+            {L"Glow", L"Glow", 0, 200, 100, 1, AS_PERCENT},
+            {L"Scanlines", L"Scan lines", 0, 100, 40, 1, AS_PERCENT},
+            {L"Colour", L"Light colour", 0, 360, 0, 1, AS_DEGREES}}},
+        {L"Melt", L"Melt", MODE_MELT, {lengthOf(1, 5),
+            {L"Columns", L"Columns", 4, 300, 90, 1, AS_COUNT},
+            {L"Uneven", L"Unevenness", 0, 90, 50, 1, AS_PERCENT},
+            {L"Stretch", L"Squeeze", 0, 100, 0, 1, AS_PERCENT}}},
+        {L"Pixelate", L"Pixelate", MODE_PIXELATE, {lengthOf(0.8f, 5),
+            {L"Size", L"Square size", 6, 150, 36, 1, AS_PIXELS},
+            {L"Sweep", L"From top to bottom", 0, 100, 0, 1, AS_PERCENT}}},
+        {L"Blinds", L"Blinds", MODE_BLINDS, {lengthOf(0.6f),
+            {L"Slats", L"Slats", 2, 60, 14, 1, AS_COUNT},
+            {L"Stagger", L"One after another", 0, 90, 40, 1, AS_PERCENT},
+            {L"Depth", L"Depth", 0, 200, 100, 1, AS_PERCENT}}},
+        {L"Shredder", L"Shredder", MODE_SHRED, {lengthOf(1.1f, 5),
+            {L"Strips", L"Strips", 3, 150, 40, 1, AS_COUNT},
+            {L"Spread", L"Spread", 0, 300, 100, 1, AS_PERCENT},
+            {L"Gravity", L"Gravity", 0, 300, 100, 1, AS_PERCENT}}},
+        {L"Helix", L"Helix", MODE_HELIX, {lengthOf(0.8f, 5), fadeFrom(60),
+            {L"Twist", L"Twist", -5, 5, 1.5f, 0.1f, AS_TURNS},
+            {L"Tighten", L"Tighten", 0, 100, 75, 1, AS_PERCENT}}},
+        {L"CodeRain", L"Code Rain", MODE_RAIN, {lengthOf(1.4f, 5),
+            {L"Size", L"Character size", 6, 60, 16, 1, AS_PIXELS},
+            {L"Trail", L"Trail length", 5, 150, 60, 1, AS_PERCENT},
+            {L"Colour", L"Colour", 0, 360, 0, 1, AS_DEGREES},
+            {L"Brightness", L"Brightness", 20, 200, 100, 1, AS_PERCENT}}},
+        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the effects above, a different one each time, tuned as you set it there."},
+    }},
+    {L"Dragging", L"&Dragging", 2, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Windows move as usual."},
+        {L"Gentle", L"Gentle wobble", MODE_WOBBLE, springs(10, 5.5f)},
+        {L"Normal", L"Wobbly", MODE_WOBBLE, springs(8, 3)},
+        {L"Wild", L"Very wobbly", MODE_WOBBLE, springs(4.5f, 1.8f)},
+    }},
+};
+
+// What the user has chosen. Written by the settings window, read by the engine.
+inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 2};
+inline std::atomic<float> g_value[CATEGORIES][kMaxEffects][kMaxParams];
+
+inline const Effect& chosen(int category) { return g_effects[category].effects[g_chosen[category]]; }
+inline bool enabled(int category) { return g_chosen[category] != 0; }
+
+struct Tuning {
+    Mode mode = MODE_GENIE;
+    double ms = 450;
+    float k[4] = {};
+};
+
+inline Tuning tuning(int category, int effect) {
+    const Effect& e = g_effects[category].effects[effect];
+    Tuning t;
+    t.mode = e.mode;
+    int k = 0;
+    for (size_t i = 0; i < e.params.size(); ++i) {
+        float v = g_value[category][effect][i];
+        if (e.params[i].unit == AS_SECONDS) t.ms = v * 1000;
+        else t.k[k++] = e.params[i].unit == AS_PERCENT ? v / 100 : v;
+    }
+    return t;
+}

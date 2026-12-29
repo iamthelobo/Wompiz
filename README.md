@@ -1,0 +1,101 @@
+# Genie
+
+Compiz-style window effects for Windows 11, with nothing injected into other programs. C++ and Direct3D 11.
+A prototype.
+
+- **Minimizing:** Genie (as on macOS), Magic Lamp (the same with waves), Zoom, Spin, Flip, Swirl, Dream, Paper Plane, Bounce
+  or Ribbons, in and out of the taskbar button.
+- **Closing:** Burn, Explode, Fold, Beam Up, Domino, Dream, Glide, Roll Up, TV Off, Melt, Pixelate, Blinds, Shredder,
+  Helix or Code Rain.
+- **Dragging:** wobbly windows, in three strengths.
+
+Every effect has its own settings. Minimizing and closing can also be set to Random, a different effect each time; a window
+then comes back with the effect it was minimized with.
+
+## Use
+
+Build it first (see below), then run `build\genie.exe`. It sits in the notification area (the icon may be in the overflow menu). Click the
+icon for settings, or right-click it for a menu with Settings and Quit. Starting Genie again while it is
+running also opens the settings.
+
+In the settings window each effect can be chosen, or turned off ("Windows' own", "Off"). "Try it" plays the effect on the
+settings window itself. Picking an effect, or pressing "Tune", shows its sliders below: its length, and what makes it
+look the way it does, such as flame height and colour for Burn. "Reset this" puts one effect back to its defaults,
+"Reset all" everything.
+
+Everything is saved in `genie.ini`, next to `genie.exe`: the chosen effects under `[Genie]`, and what you changed under
+one heading per effect, such as `[Closing.Burn]`. Settings from older versions are carried over.
+
+"Start Genie when I sign in" adds this copy of `genie.exe` to your Windows startup list (the per-user `Run` key). It
+can also be switched off in Task Manager under Startup apps. If you move the folder, tick it again.
+
+| Option | Effect |
+| --- | --- |
+| `--duration 450` | Length of the minimize effect in milliseconds (50 to 10000) for this run, instead of the saved one |
+| `--always-ready` | Keep the overlay on standby all the time (see below) |
+| `--log genie.log` | Write a log, including frame timings |
+| `--quit` | Close the running copy |
+| `--startup on` or `off` | Start with Windows, or stop doing so |
+| `--repair` | Un-hide any window left hidden, and turn the Windows minimize animation on |
+| `--target x,y` | Aim at a fixed screen position (for testing) |
+
+## Build
+
+    powershell -ExecutionPolicy Bypass -File build.ps1
+
+This uses a portable compiler, which is not part of this repository: download `llvm-mingw-20261215-ucrt-x86_64.zip` from
+https://github.com/mstorsjo/llvm-mingw/releases and unpack it into `tools\`, so that there is a folder
+`tools\llvm-mingw-20261215-ucrt-x86_64\bin`. Nothing needs to be installed.
+
+The code is in `src\`: `main.cpp` is the engine, `effects.h` lists the effects and their settings, `shaders.h` draws them, `ui.cpp` is the tray icon and settings window. The icon is drawn by
+`assets\make-icon.ps1`; run that again after changing it, then build.
+
+## How it works
+
+1. The active window is captured continuously, because once a window is minimized there is
+   nothing left to capture. Windows already open are captured once at startup.
+2. When Windows reports a minimize, that image is drawn on a click-through overlay and warped
+   towards the taskbar button, which is found through UI Automation. As in Compiz, the sides
+   finish narrowing at the near edge of the button and the window carries on to its far edge. Genie also
+   fades it out over that distance, so it melts into the button instead of ending in a hard line.
+3. While minimized, the real window is made fully transparent. When it is restored it stays
+   invisible until the reverse animation ends.
+
+**Closing** works the same way, from the last image of the window, once Windows reports that it is gone. Windows' own closing
+fade still plays underneath.
+
+**Dragging:** when a window starts to move, its image is drawn over it on a 4 x 4 grid of weights joined by springs, and the
+real window is made all but transparent (1/255, so that it can still be clicked). The model, and the values used for "Wobbly",
+follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window is shown again.
+
+Windows only reports a minimize once the window is already disappearing, and a large program can be
+gone for 10 ms or more before anything can be drawn. So when the mouse is pressed on a window's title
+bar buttons or on a taskbar, or the Windows key is held, Genie first covers the window with an
+identical live image. The window then vanishes unseen behind it, and the animation starts from there.
+
+Each monitor has its own overlay, shown only when needed. A minimize that comes with no such warning,
+for example when a program minimizes itself, can still show a short gap. `--always-ready` keeps the
+overlay on standby, which shortens that gap but does not remove it. Its effect on windowed games and
+battery life has not been measured.
+
+Two things are changed while Genie runs, and both are undone when it quits:
+
+- **The Windows minimize/maximize animation is mostly off.** Windows has one setting for both. Genie turns
+  it on for a moment when a window may be maximized, restored down or snapped (title bar, maximize
+  button, Win+arrows), so those use the normal Windows animation. If you had turned this setting off
+  yourself, it stays off. It is never saved, so signing out also resets it.
+- **Minimized windows, and windows being dragged, are transparent.** A second `genie.exe` process waits for the first to end
+  and un-hides them if it crashes. If both are killed, start Genie again or run `genie.exe --repair`.
+
+## Known limits
+
+- A program that maximizes itself, without a click or shortcut, does so without animation.
+- The image is a still, so video pauses during an animation, and for as long as a window is being dragged.
+- Only the title bar drag that Windows itself provides wobbles. Dialogs, windows being resized, and programs running as
+  administrator do not.
+- A program closed by other means than its close button (Alt+F4, its menu) may blink for a moment before the effect.
+- The window's shadow is missing during the animation.
+- Pop-ups that belong to a window appear before the window does on restore.
+- Programs running as administrator minimize with the effect but restore without it.
+- Fullscreen games and windows that block screen capture are skipped.
+- Taskbars on the left or right edge are not handled.
