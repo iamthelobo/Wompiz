@@ -8,12 +8,13 @@ enum Mode { MODE_NONE = -1, MODE_GENIE, MODE_LAMP, MODE_ZOOM, MODE_SPIN, MODE_WO
             MODE_FLIP, MODE_SWIRL, MODE_DREAM, MODE_BEAM, MODE_DOMINO, MODE_GLIDE, MODE_ROLL, MODE_PLANE, MODE_BOUNCE, MODE_RIBBONS, MODE_TV, MODE_MELT, MODE_PIXELATE, MODE_BLINDS, MODE_SHRED,
             MODE_HELIX, MODE_RAIN, MODE_RANDOM };
 
-enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES };
+enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES, AS_HUE };
 
 struct Param {
     const wchar_t *key, *label;
     float lo, hi, def, step;
     Unit unit;
+    unsigned base = 0;  // for a hue: the colour at 0 degrees, 0xRRGGBB, as in shaders.h
 };
 
 struct Effect {
@@ -34,6 +35,7 @@ struct Category {
 
 inline Param lengthOf(float seconds, float longest = 3) { return {L"Length", L"Length", 0.1f, longest, seconds, 0.01f, AS_SECONDS}; }
 inline Param fadeFrom(float percent) { return {L"Fade", L"Start fading at", 0, 95, percent, 1, AS_PERCENT}; }
+inline Param hueOf(const wchar_t* label, unsigned base) { return {L"Colour", label, 0, 360, 0, 1, AS_HUE, base}; }
 inline std::vector<Param> springs(float stiffness, float friction) {
     return {{L"Stiffness", L"Stiffness", 0.5f, 20, stiffness, 0.1f, AS_DECIMAL},
             {L"Friction", L"Friction", 0.3f, 12, friction, 0.1f, AS_DECIMAL},
@@ -76,14 +78,14 @@ inline const Category g_effects[CATEGORIES] = {
             {L"Strips", L"Ribbons", 2, 80, 24, 1, AS_COUNT},
             {L"Stagger", L"One after another", 0, 90, 50, 1, AS_PERCENT},
             {L"Flutter", L"Flutter", 0, 300, 60, 1, AS_PERCENT}}},
-        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the effects above, a different one each time, tuned as you set it there. A window comes back the way it went."},
+        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the other effects in the list, a different one each time, each with its own settings. A window comes back the way it went."},
     }},
     {L"Closing", L"&Closing", 1, {
         {L"Windows", L"Windows' own", MODE_NONE, {}, L"Windows' own animation is used. There is nothing to tune."},
         {L"Burn", L"Burn", MODE_BURN, {lengthOf(1, 5),
             {L"Flames", L"Flame height", 20, 400, 135, 1, AS_PIXELS},
             {L"Ragged", L"Ragged edge", 0, 400, 150, 1, AS_PIXELS},
-            {L"Colour", L"Flame colour", 0, 360, 0, 1, AS_DEGREES}}},
+            hueOf(L"Flame colour", 0xFF8014)}},
         {L"Explode", L"Explode", MODE_EXPLODE, {lengthOf(0.8f, 5),
             {L"Pieces", L"Pieces across", 3, 60, 18, 1, AS_COUNT},
             {L"Force", L"Force", 10, 300, 100, 1, AS_PERCENT},
@@ -94,7 +96,7 @@ inline const Category g_effects[CATEGORIES] = {
             {L"Depth", L"Depth", 0, 200, 100, 1, AS_PERCENT}}},
         {L"BeamUp", L"Beam Up", MODE_BEAM, {lengthOf(1, 5),
             {L"Beams", L"Beams", 4, 150, 45, 1, AS_COUNT},
-            {L"Colour", L"Beam colour", 0, 360, 0, 1, AS_DEGREES},
+            hueOf(L"Beam colour", 0x1F73FF),
             {L"Brightness", L"Brightness", 0, 200, 100, 1, AS_PERCENT}}},
         {L"Domino", L"Domino", MODE_DOMINO, {lengthOf(1.1f, 5),
             {L"Tiles", L"Tiles across", 2, 40, 12, 1, AS_COUNT},
@@ -112,7 +114,7 @@ inline const Category g_effects[CATEGORIES] = {
             {L"Line", L"Line thickness", 1, 30, 4, 1, AS_PIXELS},
             {L"Glow", L"Glow", 0, 200, 100, 1, AS_PERCENT},
             {L"Scanlines", L"Scan lines", 0, 100, 40, 1, AS_PERCENT},
-            {L"Colour", L"Light colour", 0, 360, 0, 1, AS_DEGREES}}},
+            hueOf(L"Light colour", 0x99D9FF)}},
         {L"Melt", L"Melt", MODE_MELT, {lengthOf(1, 5),
             {L"Columns", L"Columns", 4, 300, 90, 1, AS_COUNT},
             {L"Uneven", L"Unevenness", 0, 90, 50, 1, AS_PERCENT},
@@ -134,9 +136,9 @@ inline const Category g_effects[CATEGORIES] = {
         {L"CodeRain", L"Code Rain", MODE_RAIN, {lengthOf(1.4f, 5),
             {L"Size", L"Character size", 6, 60, 16, 1, AS_PIXELS},
             {L"Trail", L"Trail length", 5, 150, 60, 1, AS_PERCENT},
-            {L"Colour", L"Colour", 0, 360, 0, 1, AS_DEGREES},
+            hueOf(L"Colour", 0x1AF24D),
             {L"Brightness", L"Brightness", 20, 200, 100, 1, AS_PERCENT}}},
-        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the effects above, a different one each time, tuned as you set it there."},
+        {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the other effects in the list, a different one each time, each with its own settings."},
     }},
     {L"Dragging", L"&Dragging", 2, {
         {L"Off", L"Off", MODE_NONE, {}, L"Windows move as usual."},

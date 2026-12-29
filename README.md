@@ -34,14 +34,15 @@ To remove it, untick "Start Genie when I sign in", quit Genie from its icon, and
 
 ## Use
 
-Run `genie.exe`. It sits in the notification area (the icon may be in the overflow menu). Click the
+Run `genie.exe`. It sits in the notification area (the icon may be in the overflow menu). Double-click the
 icon for settings, or right-click it for a menu with Settings and Quit. Starting Genie again while it is
 running also opens the settings.
 
-In the settings window each effect can be chosen, or turned off ("Windows' own", "Off"). "Try it" plays the effect on the
-settings window itself. Picking an effect, or pressing "Tune", shows its sliders below: its length, and what makes it
-look the way it does, such as flame height and colour for Burn. "Reset this" puts one effect back to its defaults,
-"Reset all" everything.
+The settings window has a tab each for minimizing, closing and dragging, which also shows the effect chosen there. In a tab,
+pick an effect from the list, or turn it off ("Windows' own", "Off"). Its sliders are below: its length, and what makes it
+look the way it does, such as flame height and colour for Burn. Colour sliders show the colours themselves. "Try it" plays
+the effect on the settings window itself. "Reset this effect" puts one effect back to its defaults, "Reset all effects"
+everything.
 
 Everything is saved in `genie.ini`, next to `genie.exe`: the chosen effects under `[Genie]`, and what you changed under
 one heading per effect, such as `[Closing.Burn]`. Settings from older versions are carried over.

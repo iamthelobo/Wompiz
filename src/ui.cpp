@@ -24,19 +24,20 @@ namespace {
 
 const UINT WM_TRAY = WM_APP + 1;
 // Controls that come in sets have one number each per category, or per slider.
-enum { ID_STARTUP = 100, ID_RESET_ALL, ID_HEADING, ID_NOTE, ID_RESET, ID_MENU_SETTINGS, ID_MENU_QUIT,
-       ID_LABEL = 110, ID_CHOICE = 120, ID_TRY = 130, ID_TUNE = 140, ID_NAME = 150, ID_SLIDER = 160, ID_VALUE = 170 };
+enum { ID_STARTUP = 100, ID_RESET_ALL, ID_LABEL, ID_CHOICE, ID_TRY, ID_HINT, ID_NOTE, ID_RESET, ID_MENU_SETTINGS, ID_MENU_QUIT,
+       ID_TAB = 120, ID_NAME = 150, ID_SLIDER = 160, ID_VALUE = 170 };
 enum { TIMER_TRY = 1, TIMER_BACK };
 
 HINSTANCE g_inst;
 std::thread g_thread;
 HWND g_msg, g_settings;
-int g_trying;       // category being shown by its "Try it" button
-int g_tuned = MINIMIZING;  // category whose effect the sliders belong to
+int g_trying;              // category being shown by the "Try it" button
+int g_tuned = MINIMIZING;  // category whose tab is open
+float g_grab;              // where on its thumb a slider is being held, from the middle
 HFONT g_font, g_fontBold;
 HBRUSH g_back;
 
-struct Palette { COLORREF back, text, dim, track, thumb, accent; bool dark; } g_colors;
+struct Palette { COLORREF back, card, line, text, dim, track, thumb, accent; bool dark; } g_colors;
 
 // ---------------------------------------------------------------- saved settings
 
@@ -84,7 +85,7 @@ float fromSlider(const Param& p, int pos) {
 }
 
 std::wstring valueText(const Param& p, float v) {
-    static const wchar_t* format[] = {L"%.2f s", L"%.0f%%", L"%.0f px", L"%.0f", L"%.1f", L"%.1f", L"%.0f\u00b0"};
+    static const wchar_t* format[] = {L"%.2f s", L"%.0f%%", L"%.0f px", L"%.0f", L"%.1f", L"%.1f", L"%.0f\u00b0", L"%.0f\u00b0"};
     wchar_t t[32];
     swprintf(t, 32, format[p.unit], v == 0 ? 0.0 : (double)v);
     return t;
@@ -102,8 +103,8 @@ int px(HWND h, int v) { return MulDiv(v, GetDpiForWindow(h), 96); }
 
 void pickColors() {
     bool dark = !readDword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", 1);
-    if (dark) g_colors = {RGB(32, 32, 32), RGB(255, 255, 255), RGB(170, 170, 170), RGB(110, 110, 110), RGB(69, 69, 69), RGB(139, 124, 255), true};
-    else g_colors = {RGB(243, 243, 243), RGB(26, 26, 26), RGB(96, 96, 96), RGB(150, 150, 150), RGB(255, 255, 255), RGB(98, 76, 230), false};
+    if (dark) g_colors = {RGB(32, 32, 32), RGB(45, 45, 45), RGB(62, 62, 62), RGB(255, 255, 255), RGB(170, 170, 170), RGB(110, 110, 110), RGB(69, 69, 69), RGB(139, 124, 255), true};
+    else g_colors = {RGB(243, 243, 243), RGB(255, 255, 255), RGB(216, 216, 216), RGB(26, 26, 26), RGB(96, 96, 96), RGB(150, 150, 150), RGB(255, 255, 255), RGB(98, 76, 230), false};
     if (g_back) DeleteObject(g_back);
     g_back = CreateSolidBrush(g_colors.back);
 }
@@ -113,17 +114,11 @@ void applyTheme(HWND h) {
     BOOL dark = g_colors.dark;
     DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
     auto button = [&](int id) { SetWindowTheme(GetDlgItem(h, id), dark ? L"DarkMode_Explorer" : L"Explorer", nullptr); };
-    button(ID_RESET);
-    button(ID_RESET_ALL);
-    for (int c = 0; c < CATEGORIES; ++c) {
-        if (c != DRAGGING) button(ID_TRY + c);
-        button(ID_TUNE + c);
-        HWND box = GetDlgItem(h, ID_CHOICE + c);
-        SetWindowTheme(box, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
-        COMBOBOXINFO ci = {sizeof ci};
-        if (GetComboBoxInfo(box, &ci)) SetWindowTheme(ci.hwndList, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-    }
-    for (int i = 0; i < kMaxParams; ++i) SendMessageW(GetDlgItem(h, ID_SLIDER + i), WM_THEMECHANGED, 0, 0);
+    for (int id : {ID_TRY, ID_RESET, ID_RESET_ALL}) button(id);
+    HWND box = GetDlgItem(h, ID_CHOICE);
+    SetWindowTheme(box, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
+    COMBOBOXINFO ci = {sizeof ci};
+    if (GetComboBoxInfo(box, &ci)) SetWindowTheme(ci.hwndList, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -139,74 +134,258 @@ void setIcons(HWND h) {
     }
 }
 
-const int kWidth = 470, kHeight = 436, kLine1 = 138, kLine2 = 380;  // client area, in 96 dpi units
+const int kWidth = 500, kHeight = 446, kLine = 390;  // client area, in 96 dpi units
 
 void layout(HWND h) {
     if (g_font) DeleteObject(g_font);
     if (g_fontBold) DeleteObject(g_fontBold);
     g_font = makeFont(h, 14, FW_NORMAL);
-    g_fontBold = makeFont(h, 16, FW_SEMIBOLD);
+    g_fontBold = makeFont(h, 15, FW_SEMIBOLD);
     auto place = [&](int id, int x, int y, int w, int height) {
         HWND c = GetDlgItem(h, id);
         MoveWindow(c, px(h, x), px(h, y), px(h, w), px(h, height), FALSE);
-        SendMessageW(c, WM_SETFONT, (WPARAM)(id == ID_HEADING ? g_fontBold : g_font), FALSE);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, FALSE);
     };
-    for (int c = 0; c < CATEGORIES; ++c) {
-        int y = 20 + 38 * c;
-        place(ID_LABEL + c, 24, y + 4, 92, 22);
-        place(ID_CHOICE + c, 118, y, 160, 560);
-        place(ID_TRY + c, 290, c == DRAGGING ? y + 4 : y - 1, 74, 28);
-        place(ID_TUNE + c, 372, y - 1, 74, 28);
-    }
-    place(ID_HEADING, 24, 153, 300, 24);
-    place(ID_RESET, 336, 150, 110, 28);
-    place(ID_NOTE, 24, 192, 420, 80);
+    for (int c = 0; c < CATEGORIES; ++c) place(ID_TAB + c, 20 + 156 * c, 18, 148, 54);
+    place(ID_LABEL, 20, 92, 130, 28);
+    place(ID_CHOICE, 158, 92, 206, 560);
+    place(ID_TRY, 376, 91, 104, 30);
+    place(ID_HINT, 376, 92, 104, 28);
+    place(ID_NOTE, 20, 142, 460, 80);
     for (int i = 0; i < kMaxParams; ++i) {
-        int y = 188 + 37 * i;
-        place(ID_NAME + i, 24, y + 6, 142, 22);
-        place(ID_SLIDER + i, 164, y + 2, 214, 32);
-        place(ID_VALUE + i, 382, y + 6, 64, 22);
-        SendDlgItemMessageW(h, ID_SLIDER + i, TBM_SETTHUMBLENGTH, px(h, 22), 0);
+        int y = 136 + 40 * i;
+        place(ID_NAME + i, 20, y, 134, 36);
+        place(ID_SLIDER + i, 152, y, 256, 36);
+        place(ID_VALUE + i, 414, y, 66, 36);
     }
-    place(ID_STARTUP, 24, 394, 260, 26);
-    place(ID_RESET_ALL, 336, 393, 110, 28);
+    place(ID_RESET, 352, 344, 128, 30);
+    place(ID_STARTUP, 20, 404, 260, 28);
+    place(ID_RESET_ALL, 352, 403, 128, 30);
     setIcons(h);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
-// A rounded track, filled up to a round thumb.
-LRESULT drawSlider(NMCUSTOMDRAW* d) {
-    using namespace Gdiplus;
-    auto color = [](COLORREF c, BYTE a = 255) { return Color(a, GetRValue(c), GetGValue(c), GetBValue(c)); };
-    HWND s = d->hdr.hwndFrom;
-    if (d->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-    if (d->dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
-    RECT thumb, track;
-    SendMessageW(s, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
-    SendMessageW(s, TBM_GETCHANNELRECT, 0, (LPARAM)&track);
-    float cx = (thumb.left + thumb.right) / 2.f, cy = (thumb.top + thumb.bottom) / 2.f;
-    Graphics g(d->hdc);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    if (d->dwItemSpec == TBCD_CHANNEL) {
-        auto line = [&](float a, float b, Color c) {
-            Pen p(c, (float)px(s, 4));
-            p.SetStartCap(LineCapRound);
-            p.SetEndCap(LineCapRound);
-            g.DrawLine(&p, a, cy, b, cy);
-        };
-        line((float)track.left, (float)track.right, color(g_colors.track));
-        line((float)track.left, cx, color(g_colors.accent));
-    } else if (d->dwItemSpec == TBCD_THUMB) {
-        bool active = GetCapture() == s;
-        float r = px(s, 10) - 0.5f, in = (float)px(s, active ? 5 : 6);
-        SolidBrush ring(color(g_colors.thumb)), dot(color(g_colors.accent));
-        g.FillEllipse(&ring, cx - r, cy - r, 2 * r, 2 * r);
-        // The outline also shows keyboard focus.
-        bool focus = GetFocus() == s && !(SendMessageW(s, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
-        Pen edge(focus ? color(g_colors.text) : color(g_colors.track, 160), focus ? 2.f : 1.f);
-        g.DrawEllipse(&edge, cx - r, cy - r, 2 * r, 2 * r);
-        g.FillEllipse(&dot, cx - in, cy - in, 2 * in, 2 * in);
+Gdiplus::Color solid(COLORREF c, BYTE a = 255) { return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c)); }
+
+void roundedBox(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float corner) {
+    path.AddArc(x, y, corner, corner, 180, 90);
+    path.AddArc(x + w - corner, y, corner, corner, 270, 90);
+    path.AddArc(x + w - corner, y + h - corner, corner, corner, 0, 90);
+    path.AddArc(x, y + h - corner, corner, corner, 90, 90);
+    path.CloseFigure();
+}
+
+// The colour an effect gets from its hue setting: the same turn around the colour wheel as hue() in shaders.h.
+Gdiplus::Color hueColor(const Param& p, float degrees) {
+    const double c[] = {(p.base >> 16 & 255) / 255., (p.base >> 8 & 255) / 255., (p.base & 255) / 255.};
+    double a = degrees * 3.14159265358979 / 180, grey = (c[0] + c[1] + c[2]) / 3 * (1 - std::cos(a));
+    BYTE out[3];
+    for (int i = 0; i < 3; ++i) {
+        double v = c[i] * std::cos(a) + (c[(i + 2) % 3] - c[(i + 1) % 3]) * std::sin(a) / std::sqrt(3.) + grey;
+        out[i] = (BYTE)std::lround(std::clamp(v, 0., 1.) * 255);
     }
+    return Gdiplus::Color(out[0], out[1], out[2]);
+}
+
+// ---------------------------------------------------------------- sliders
+
+// Windows' own slider, for its keyboard and screen reader support, but drawn and dragged by the code here. It is
+// always drawn whole: Windows repaints only its own, smaller thumb, which would leave bits of this one behind.
+
+struct Rail { float from, to, y, r; };  // where the middle of the thumb can be, and its radius
+Rail railOf(HWND s) {
+    RECT c;
+    GetClientRect(s, &c);
+    float r = (float)px(s, 10);
+    return {r + 1, c.right - r - 1, c.bottom / 2.f, r};
+}
+float thumbAt(HWND s) {
+    Rail a = railOf(s);
+    return a.from + (a.to - a.from) * SendMessageW(s, TBM_GETPOS, 0, 0) / kSteps;
+}
+
+void drawSlider(HWND s, HDC dc) {
+    using namespace Gdiplus;
+    RECT all;
+    GetClientRect(s, &all);
+    FillRect(dc, &all, g_back);
+    size_t i = GetDlgCtrlID(s) - ID_SLIDER;
+    auto& params = chosen(g_tuned).params;
+    if (i >= params.size()) return;
+    const Param& p = params[i];
+    Rail a = railOf(s);
+    float cx = thumbAt(s), r = a.r - 0.5f, in = (float)px(s, GetCapture() == s ? 7 : 6);
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    auto line = [&](float from, float to, float width, const Brush& b) {
+        Pen pen(&b, width);
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        g.DrawLine(&pen, from, a.y, to, a.y);
+    };
+    SolidBrush track(solid(g_colors.track)), accent(solid(g_colors.accent)), ring(solid(g_colors.thumb));
+    if (p.unit == AS_HUE) {
+        const int n = 25;
+        Color colors[n];
+        REAL at[n];
+        for (int k = 0; k < n; ++k) {
+            at[k] = k / (n - 1.f);
+            colors[k] = hueColor(p, p.lo + (p.hi - p.lo) * at[k]);
+        }
+        // Wider than the line, whose round ends would otherwise start the colours over.
+        float end = (float)px(s, 8), span = a.to - a.from + 2 * end;
+        for (int k = 1; k < n - 1; ++k) at[k] = (end + (a.to - a.from) * at[k]) / span;
+        LinearGradientBrush rainbow(PointF(a.from - end, 0), PointF(a.to + end, 0), colors[0], colors[n - 1]);
+        rainbow.SetInterpolationColors(colors, at, n);
+        line(a.from, a.to, (float)px(s, 10), rainbow);
+        accent.SetColor(hueColor(p, fromSlider(p, (int)SendMessageW(s, TBM_GETPOS, 0, 0))));
+        in += px(s, 1);
+    } else {
+        line(a.from, a.to, (float)px(s, 4), track);
+        line(a.from, cx, (float)px(s, 4), accent);
+    }
+    g.FillEllipse(&ring, cx - r, a.y - r, 2 * r, 2 * r);
+    // The outline also shows keyboard focus.
+    bool focus = GetFocus() == s && !(SendMessageW(s, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    Pen edge(focus ? solid(g_colors.text) : solid(g_colors.track, 160), focus ? 2.f : 1.f);
+    g.DrawEllipse(&edge, cx - r, a.y - r, 2 * r, 2 * r);
+    g.FillEllipse(&accent, cx - in, a.y - in, 2 * in, 2 * in);
+}
+
+LRESULT CALLBACK sliderProc(HWND s, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    auto tell = [&](int what) { SendMessageW(GetParent(s), WM_HSCROLL, what, (LPARAM)s); };
+    auto moveTo = [&](float x) {
+        Rail a = railOf(s);
+        int pos = std::clamp((int)std::lround((x - a.from) / (a.to - a.from) * kSteps), 0, kSteps);
+        if (pos == SendMessageW(s, TBM_GETPOS, 0, 0)) return;
+        SendMessageW(s, TBM_SETPOS, TRUE, pos);
+        tell(TB_THUMBTRACK);
+    };
+    switch (m) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(s, &ps), mem;
+            RECT r;
+            GetClientRect(s, &r);
+            if (HPAINTBUFFER b = BeginBufferedPaint(dc, &r, BPBF_COMPATIBLEBITMAP, nullptr, &mem)) {
+                drawSlider(s, mem);
+                EndBufferedPaint(b, TRUE);
+            }
+            EndPaint(s, &ps);
+            return 0;
+        }
+        case WM_PRINTCLIENT:
+            drawSlider(s, (HDC)w);
+            return 0;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK: {
+            // Beside the thumb, it jumps to the pointer; either way it can then be dragged.
+            float x = (float)GET_X_LPARAM(l), off = x - thumbAt(s);
+            g_grab = std::abs(off) <= railOf(s).r ? off : 0;
+            SetFocus(s);
+            SetCapture(s);
+            moveTo(x - g_grab);
+            InvalidateRect(s, nullptr, FALSE);
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+            if (GetCapture() != s) break;
+            moveTo(GET_X_LPARAM(l) - g_grab);
+            return 0;
+        case WM_LBUTTONUP:
+            if (GetCapture() == s) ReleaseCapture();
+            return 0;
+        case WM_CAPTURECHANGED:
+            tell(TB_ENDTRACK);
+            InvalidateRect(s, nullptr, FALSE);
+            return 0;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(s, sliderProc, 0);
+            break;
+    }
+    LRESULT result = DefSubclassProc(s, m, w, l);
+    switch (m) {
+        case TBM_SETPOS: case WM_KEYDOWN: case WM_KEYUP: case WM_MOUSEWHEEL: case WM_SETFOCUS: case WM_KILLFOCUS: case WM_UPDATEUISTATE:
+            InvalidateRect(s, nullptr, FALSE);
+    }
+    return result;
+}
+
+// What a slider is set to: a number, or for a colour, the colour itself.
+void drawValue(const DRAWITEMSTRUCT* d) {
+    size_t i = d->CtlID - ID_VALUE;
+    auto& params = chosen(g_tuned).params;
+    HDC dc;
+    HPAINTBUFFER b = BeginBufferedPaint(d->hDC, &d->rcItem, BPBF_COMPATIBLEBITMAP, nullptr, &dc);
+    if (!b) return;
+    RECT r = d->rcItem;
+    FillRect(dc, &r, g_back);
+    if (i < params.size() && params[i].unit == AS_HUE) {
+        using namespace Gdiplus;
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        float w = (float)px(d->hwndItem, 44), t = (float)px(d->hwndItem, 22);
+        GraphicsPath box;
+        roundedBox(box, r.right - w - 1, (r.bottom - t) / 2, w, t, (float)px(d->hwndItem, 8));
+        SolidBrush fill(hueColor(params[i], g_value[g_tuned][g_chosen[g_tuned]][i]));
+        Pen edge(solid(g_colors.track), 1.f);
+        g.FillPath(&fill, &box);
+        g.DrawPath(&edge, &box);
+    } else {
+        wchar_t t[32];
+        GetWindowTextW(d->hwndItem, t, 32);
+        HGDIOBJ old = SelectObject(dc, g_font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, g_colors.text);
+        DrawTextW(dc, t, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        SelectObject(dc, old);
+    }
+    EndBufferedPaint(b, TRUE);
+}
+
+// ---------------------------------------------------------------- tabs and checkbox
+
+// One tab per category: its name, and below it the effect chosen there.
+LRESULT drawTab(NMCUSTOMDRAW* d) {
+    using namespace Gdiplus;
+    if (d->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
+    HWND b = d->hdr.hwndFrom;
+    RECT r;
+    GetClientRect(b, &r);
+    FillRect(d->hdc, &r, g_back);
+    bool on = SendMessageW(b, BM_GETCHECK, 0, 0) == BST_CHECKED, hot = d->uItemState & CDIS_HOT;
+    LRESULT ui = SendMessageW(b, WM_QUERYUISTATE, 0, 0);
+    bool focus = GetFocus() == b && !(ui & UISF_HIDEFOCUS);
+    {
+        Graphics g(d->hdc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        float line = on || focus ? (float)px(b, 2) : 1.f;
+        GraphicsPath box;
+        roundedBox(box, line / 2, line / 2, r.right - line - 1, r.bottom - line - 1, (float)px(b, 14));
+        SolidBrush fill(solid(on || hot ? g_colors.card : g_colors.back));
+        Pen edge(solid(focus ? g_colors.text : on ? g_colors.accent : g_colors.line), line);
+        g.FillPath(&fill, &box);
+        g.DrawPath(&edge, &box);
+    }
+    wchar_t t[80];
+    GetWindowTextW(b, t, 80);
+    std::wstring text = t, effect;
+    if (size_t cut = text.find(L'\n'); cut != text.npos) {
+        effect = text.substr(cut + 1);
+        text.resize(cut);
+    }
+    int side = px(b, 14), middle = r.bottom / 2;
+    RECT top = {side, px(b, 7), r.right - side, middle + px(b, 1)}, bottom = {side, middle, r.right - side, r.bottom - px(b, 7)};
+    SetBkMode(d->hdc, TRANSPARENT);
+    HGDIOBJ old = SelectObject(d->hdc, g_fontBold);
+    SetTextColor(d->hdc, g_colors.text);
+    DrawTextW(d->hdc, text.c_str(), -1, &top, DT_SINGLELINE | DT_VCENTER | (ui & UISF_HIDEACCEL ? DT_HIDEPREFIX : 0));
+    SelectObject(d->hdc, g_font);
+    SetTextColor(d->hdc, on ? g_colors.accent : g_colors.dim);
+    DrawTextW(d->hdc, effect.c_str(), -1, &bottom, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(d->hdc, old);
     return CDRF_SKIPDEFAULT;
 }
 
@@ -214,7 +393,6 @@ LRESULT drawSlider(NMCUSTOMDRAW* d) {
 LRESULT drawCheckbox(NMCUSTOMDRAW* d) {
     using namespace Gdiplus;
     if (d->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
-    auto color = [](COLORREF c) { return Color(GetRValue(c), GetGValue(c), GetBValue(c)); };
     HWND b = d->hdr.hwndFrom;
     RECT r;
     GetClientRect(b, &r);
@@ -225,13 +403,9 @@ LRESULT drawCheckbox(NMCUSTOMDRAW* d) {
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         float s = (float)px(b, 18), x = 0.5f, y = (r.bottom - s) / 2, c = (float)px(b, 8);
         GraphicsPath box;
-        box.AddArc(x, y, c, c, 180, 90);
-        box.AddArc(x + s - c, y, c, c, 270, 90);
-        box.AddArc(x + s - c, y + s - c, c, c, 0, 90);
-        box.AddArc(x, y + s - c, c, c, 90, 90);
-        box.CloseFigure();
+        roundedBox(box, x, y, s, s, c);
         if (on) {
-            SolidBrush fill(color(g_colors.accent));
+            SolidBrush fill(solid(g_colors.accent));
             g.FillPath(&fill, &box);
             Pen tick(g_colors.dark ? Color(20, 20, 20) : Color(255, 255, 255), s / 10);
             tick.SetStartCap(LineCapRound);
@@ -240,7 +414,7 @@ LRESULT drawCheckbox(NMCUSTOMDRAW* d) {
             PointF p[] = {{x + s * .27f, y + s * .52f}, {x + s * .44f, y + s * .68f}, {x + s * .74f, y + s * .35f}};
             g.DrawLines(&tick, p, 3);
         } else {
-            Pen edge(color(hot ? g_colors.text : g_colors.dim), 1.f);
+            Pen edge(solid(hot ? g_colors.text : g_colors.dim), 1.f);
             g.DrawPath(&edge, &box);
         }
     }
@@ -268,36 +442,51 @@ LRESULT drawCheckbox(NMCUSTOMDRAW* d) {
 
 // ---------------------------------------------------------------- settings window
 
-void enableTry(HWND h, bool on = true) {
-    for (int c : {MINIMIZING, CLOSING}) EnableWindow(GetDlgItem(h, ID_TRY + c), on && enabled(c));
-}
-
-void showChoices(HWND h) {
-    for (int c = 0; c < CATEGORIES; ++c) SendDlgItemMessageW(h, ID_CHOICE + c, CB_SETCURSEL, g_chosen[c], 0);
-    enableTry(h);
+void enableTry(HWND h) {
+    EnableWindow(GetDlgItem(h, ID_TRY), !g_preview && g_tuned != DRAGGING && enabled(g_tuned));
 }
 
 void showValue(HWND h, int i) {
-    SetDlgItemTextW(h, ID_VALUE + i, valueText(chosen(g_tuned).params[i], g_value[g_tuned][g_chosen[g_tuned]][i]).c_str());
+    const Param& p = chosen(g_tuned).params[i];
+    SetDlgItemTextW(h, ID_VALUE + i, valueText(p, g_value[g_tuned][g_chosen[g_tuned]][i]).c_str());
+    InvalidateRect(GetDlgItem(h, ID_VALUE + i), nullptr, FALSE);
 }
 
-// Sets the sliders up for the chosen effect of one category.
-void showTuning(HWND h, int c) {
+void enableReset(HWND h) {
+    auto& params = chosen(g_tuned).params;
+    bool changed = false;
+    for (size_t i = 0; i < params.size(); ++i) changed |= g_value[g_tuned][g_chosen[g_tuned]][i] != params[i].def;
+    EnableWindow(GetDlgItem(h, ID_RESET), changed);
+}
+
+// Opens the tab of one category, with the sliders of the effect chosen there.
+void showCategory(HWND h, int c) {
     g_tuned = c;
     const Effect& e = chosen(c);
-    SetDlgItemTextW(h, ID_HEADING, (std::wstring(g_effects[c].label + 1) + L": " + e.name).c_str());
+    CheckRadioButton(h, ID_TAB, ID_TAB + (int)CATEGORIES - 1, ID_TAB + c);
+    for (int t = 0; t < CATEGORIES; ++t)
+        SetDlgItemTextW(h, ID_TAB + t, (std::wstring(g_effects[t].label) + L"\n" + chosen(t).name).c_str());
+    HWND box = GetDlgItem(h, ID_CHOICE);
+    SendMessageW(box, CB_RESETCONTENT, 0, 0);
+    for (auto& each : g_effects[c].effects) SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)each.name);
+    SendMessageW(box, CB_SETCURSEL, g_chosen[c], 0);
+    auto show = [&](int id, bool on) { ShowWindow(GetDlgItem(h, id), on ? SW_SHOW : SW_HIDE); };
+    show(ID_TRY, c != DRAGGING);
+    show(ID_HINT, c == DRAGGING && enabled(c));
+    enableTry(h);
     SetDlgItemTextW(h, ID_NOTE, e.note);
-    ShowWindow(GetDlgItem(h, ID_NOTE), e.params.empty() ? SW_SHOW : SW_HIDE);
-    ShowWindow(GetDlgItem(h, ID_RESET), e.params.empty() ? SW_HIDE : SW_SHOW);
+    show(ID_NOTE, e.params.empty());
+    show(ID_RESET, !e.params.empty());
+    enableReset(h);
     for (int i = 0; i < kMaxParams; ++i) {
-        int show = i < (int)e.params.size() ? SW_SHOW : SW_HIDE;
-        if (show) {
+        bool used = i < (int)e.params.size();
+        if (used) {
             SetDlgItemTextW(h, ID_NAME + i, e.params[i].label);
             SetDlgItemTextW(h, ID_SLIDER + i, e.params[i].label);
             SendDlgItemMessageW(h, ID_SLIDER + i, TBM_SETPOS, TRUE, toSlider(e.params[i], g_value[c][g_chosen[c]][i]));
             showValue(h, i);
         }
-        for (int id : {ID_NAME, ID_SLIDER, ID_VALUE}) ShowWindow(GetDlgItem(h, id + i), show);
+        for (int id : {ID_NAME, ID_SLIDER, ID_VALUE}) show(id + i, used);
     }
 }
 
@@ -316,31 +505,27 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             auto add = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
                 return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, h, (HMENU)(INT_PTR)id, g_inst, nullptr);
             };
-            for (int c = 0; c < CATEGORIES; ++c) {
-                add(L"STATIC", g_effects[c].label, 0, ID_LABEL + c);  // also names the list for screen readers
-                HWND box = add(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_CHOICE + c);
-                for (auto& e : g_effects[c].effects) SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)e.name);
-                if (c == DRAGGING) add(L"STATIC", L"Drag to try", 0, ID_TRY + c);
-                else add(L"BUTTON", L"Try it", WS_TABSTOP, ID_TRY + c);
-                add(L"BUTTON", L"Tune", WS_TABSTOP, ID_TUNE + c);
-            }
-            add(L"STATIC", L"", SS_NOPREFIX, ID_HEADING);
-            add(L"BUTTON", L"&Reset this", WS_TABSTOP, ID_RESET);
+            for (int c = 0; c < CATEGORIES; ++c) add(L"BUTTON", L"", BS_AUTORADIOBUTTON | BS_PUSHLIKE | (c ? 0 : WS_GROUP), ID_TAB + c);
+            add(L"STATIC", L"&Effect", SS_CENTERIMAGE | WS_GROUP, ID_LABEL);  // also names the list for screen readers
+            add(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_CHOICE);
+            add(L"BUTTON", L"&Try it", WS_TABSTOP, ID_TRY);
+            add(L"STATIC", L"Drag to try", SS_CENTERIMAGE, ID_HINT);
             add(L"STATIC", L"", SS_NOPREFIX, ID_NOTE);
             for (int i = 0; i < kMaxParams; ++i) {
-                add(L"STATIC", L"", SS_NOPREFIX, ID_NAME + i);
-                HWND s = add(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_NOTICKS | TBS_FIXEDLENGTH | TBS_BOTH, ID_SLIDER + i);
+                add(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE, ID_NAME + i);
+                HWND s = add(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_NOTICKS | TBS_BOTH, ID_SLIDER + i);
                 SendMessageW(s, TBM_SETRANGE, FALSE, MAKELPARAM(0, kSteps));
                 SendMessageW(s, TBM_SETPAGESIZE, 0, 10);
-                add(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX, ID_VALUE + i);
+                SetWindowSubclass(s, sliderProc, 0, 0);
+                add(L"STATIC", L"", SS_OWNERDRAW, ID_VALUE + i);
             }
+            add(L"BUTTON", L"&Reset this effect", WS_TABSTOP, ID_RESET);
             add(L"BUTTON", L"&Start Genie when I sign in", WS_TABSTOP | BS_AUTOCHECKBOX, ID_STARTUP);
             CheckDlgButton(h, ID_STARTUP, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED);
-            add(L"BUTTON", L"Reset &all", WS_TABSTOP, ID_RESET_ALL);
+            add(L"BUTTON", L"Reset &all effects", WS_TABSTOP, ID_RESET_ALL);
             layout(h);
             applyTheme(h);
-            showChoices(h);
-            showTuning(h, g_tuned);
+            showCategory(h, g_tuned);
             return 0;
         }
         case WM_HSCROLL: {
@@ -351,43 +536,48 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (pos != toSlider(params[i], g_value[g_tuned][e][i])) {
                 g_value[g_tuned][e][i] = fromSlider(params[i], pos);
                 showValue(h, i);
+                enableReset(h);
             }
             if (LOWORD(w) == TB_ENDTRACK) saveEffect(g_tuned, e);
             return 0;
         }
         case WM_NOTIFY: {
             auto* n = (NMHDR*)l;
-            if (n->idFrom >= ID_SLIDER && n->idFrom < ID_SLIDER + kMaxParams && n->code == NM_CUSTOMDRAW) return drawSlider((NMCUSTOMDRAW*)l);
+            if (n->idFrom >= ID_TAB && n->idFrom < ID_TAB + (int)CATEGORIES && n->code == NM_CUSTOMDRAW) return drawTab((NMCUSTOMDRAW*)l);
             if (n->idFrom == ID_STARTUP && n->code == NM_CUSTOMDRAW) return drawCheckbox((NMCUSTOMDRAW*)l);
             break;
         }
+        case WM_DRAWITEM:
+            drawValue((DRAWITEMSTRUCT*)l);
+            return TRUE;
         case WM_ACTIVATE:  // it can also be changed in Task Manager or Windows Settings
             if (LOWORD(w) != WA_INACTIVE) CheckDlgButton(h, ID_STARTUP, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED);
             break;
         case WM_COMMAND:
-            if (int c = LOWORD(w) - ID_TRY; c == MINIMIZING || c == CLOSING) {
+            if (LOWORD(w) == ID_TRY) {
                 // Do it to this very window, after giving the engine a moment to get ready, then bring it back.
-                enableTry(h, false);
-                g_trying = c;
+                g_trying = g_tuned;
                 g_preview = h;
+                enableTry(h);
                 SetTimer(h, TIMER_TRY, 120, nullptr);
-            } else if (int c = LOWORD(w) - ID_TUNE; c >= 0 && c < CATEGORIES) {
-                showTuning(h, c);
+            } else if (int c = LOWORD(w) - ID_TAB; c >= 0 && c < CATEGORIES) {
+                if (c != g_tuned) showCategory(h, c);
             } else if (LOWORD(w) == ID_STARTUP) {
                 bool want = IsDlgButtonChecked(h, ID_STARTUP) == BST_CHECKED;
                 if (!setStartsWithWindows(want)) {
                     CheckDlgButton(h, ID_STARTUP, want ? BST_UNCHECKED : BST_CHECKED);
                     MessageBoxW(h, L"Windows did not allow the startup setting to be changed.", L"Genie", MB_OK | MB_ICONWARNING);
                 }
-            } else if (HIWORD(w) == CBN_SELCHANGE) {
-                int c = LOWORD(w) - ID_CHOICE, e = (int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0);
-                if (e >= 0) g_chosen[c] = e;
-                enableTry(h);
+            } else if (LOWORD(w) == ID_CHOICE) {
+                if (HIWORD(w) != CBN_SELCHANGE) return 0;
+                int e = (int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0);
+                if (e < 0) return 0;
+                g_chosen[g_tuned] = e;
                 saveChoices();
-                showTuning(h, c);
+                showCategory(h, g_tuned);
             } else if (LOWORD(w) == ID_RESET) {
                 resetEffect(g_tuned, g_chosen[g_tuned]);
-                showTuning(h, g_tuned);
+                showCategory(h, g_tuned);
                 SetFocus(GetDlgItem(h, ID_SLIDER));
             } else if (LOWORD(w) == ID_RESET_ALL) {
                 if (MessageBoxW(h, L"Put every effect and all of its settings back to the defaults?", L"Genie", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
@@ -396,8 +586,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     for (size_t e = 0; e < g_effects[c].effects.size(); ++e) resetEffect(c, (int)e);
                 }
                 saveChoices();
-                showChoices(h);
-                showTuning(h, g_tuned);
+                showCategory(h, g_tuned);
             } else if (LOWORD(w) == IDCANCEL) {
                 DestroyWindow(h);
             }
@@ -417,14 +606,14 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
                     SetForegroundWindow(h);
                 }
-                SetFocus(GetDlgItem(h, ID_TRY + g_trying));
+                SetFocus(GetDlgItem(h, g_tuned == DRAGGING ? ID_CHOICE : ID_TRY));
             }
             return 0;
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
         case WM_CTLCOLORLISTBOX: {
             int id = GetDlgCtrlID((HWND)l);
-            SetTextColor((HDC)w, id == ID_NOTE || id == ID_TRY + (int)DRAGGING || !IsWindowEnabled((HWND)l) ? g_colors.dim : g_colors.text);
+            SetTextColor((HDC)w, id == ID_NOTE || id == ID_HINT || !IsWindowEnabled((HWND)l) ? g_colors.dim : g_colors.text);
             SetBkColor((HDC)w, g_colors.back);
             return (LRESULT)g_back;
         }
@@ -432,11 +621,9 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             RECT r;
             GetClientRect(h, &r);
             FillRect((HDC)w, &r, g_back);
-            HBRUSH line = CreateSolidBrush(g_colors.dark ? RGB(60, 60, 60) : RGB(218, 218, 218));
-            for (int y : {kLine1, kLine2}) {
-                RECT s = {px(h, 24), px(h, y), r.right - px(h, 24), px(h, y) + 1};
-                FillRect((HDC)w, &s, line);
-            }
+            HBRUSH line = CreateSolidBrush(g_colors.line);
+            RECT s = {px(h, 20), px(h, kLine), r.right - px(h, 20), px(h, kLine) + 1};
+            FillRect((HDC)w, &s, line);
             DeleteObject(line);
             return 1;
         }
@@ -469,7 +656,7 @@ void openSettings() {
     GetCursorPos(&p);
     MONITORINFO mi = {sizeof mi};
     GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi);
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     HWND h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT, kSettingsClass, L"Genie Settings", style, mi.rcWork.left, mi.rcWork.top,
                              100, 100, nullptr, nullptr, g_inst, nullptr);
     if (!h) return;
@@ -479,7 +666,7 @@ void openSettings() {
     SetWindowPos(h, nullptr, (mi.rcWork.left + mi.rcWork.right - w) / 2, (mi.rcWork.top + mi.rcWork.bottom - t) / 2, w, t, SWP_NOZORDER);
     ShowWindow(h, SW_SHOWNORMAL);
     SetForegroundWindow(h);
-    SetFocus(GetDlgItem(h, ID_CHOICE));
+    SetFocus(GetDlgItem(h, ID_TAB + g_tuned));
 }
 
 // ---------------------------------------------------------------- tray icon
@@ -517,7 +704,7 @@ LRESULT CALLBACK msgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == taskbarCreated) trayIcon(NIM_ADD);
     switch (m) {
         case WM_TRAY:
-            if (LOWORD(l) == WM_LBUTTONUP) openSettings();
+            if (LOWORD(l) == WM_LBUTTONDBLCLK) openSettings();
             if (LOWORD(l) == WM_RBUTTONUP) trayMenu();
             return 0;
         case WM_OPENSETTINGS:
@@ -545,6 +732,7 @@ void run(std::promise<bool>& ready) {
     Gdiplus::GdiplusStartup(&gdi, &in, nullptr);
     INITCOMMONCONTROLSEX cc = {sizeof cc, ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&cc);
+    BufferedPaintInit();
     WNDCLASSW wc = {};
     wc.hInstance = g_inst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -568,6 +756,7 @@ void run(std::promise<bool>& ready) {
         trayIcon(NIM_DELETE);
         DestroyWindow(g_msg);
     }
+    BufferedPaintUnInit();
     Gdiplus::GdiplusShutdown(gdi);
 }
 
