@@ -3,6 +3,8 @@
 Compiz-style window effects for Windows 11, with nothing injected into other programs. C++ and Direct3D 11.
 A prototype.
 
+![A window minimizing, burning, folding into a paper plane, wobbling and dissolving into code](docs/genie.gif)
+
 - **Minimizing:** Genie (as on macOS), Magic Lamp (the same with waves), Zoom, Spin, Flip, Swirl, Dream, Paper Plane, Bounce
   or Ribbons, in and out of the taskbar button.
 - **Closing:** Burn, Explode, Fold, Beam Up, Domino, Dream, Glide, Roll Up, TV Off, Melt, Pixelate, Blinds, Shredder,
@@ -12,9 +14,27 @@ A prototype.
 Every effect has its own settings. Minimizing and closing can also be set to Random, a different effect each time; a window
 then comes back with the effect it was minimized with.
 
+Minimizing:
+
+![The ten minimizing effects](docs/minimizing.png)
+
+Closing:
+
+![The fifteen closing effects](docs/closing.png)
+
+## Download
+
+Get the zip from the [latest release](https://github.com/iamthelobo/Genie/releases/latest), unpack it to a folder where it can
+stay, and run `genie.exe`. There is no installer. It needs 64-bit Windows 11.
+
+The program is not signed, so Windows may show "Windows protected your PC" the first time. "More info", then "Run anyway",
+starts it. If you would rather not, build it yourself: it takes one command (see below).
+
+To remove it, untick "Start Genie when I sign in", quit Genie from its icon, and delete the folder.
+
 ## Use
 
-Build it first (see below), then run `build\genie.exe`. It sits in the notification area (the icon may be in the overflow menu). Click the
+Run `genie.exe`. It sits in the notification area (the icon may be in the overflow menu). Click the
 icon for settings, or right-click it for a menu with Settings and Quit. Starting Genie again while it is
 running also opens the settings.
 
