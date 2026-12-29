@@ -41,11 +41,30 @@ struct Palette { COLORREF back, card, line, text, dim, track, thumb, accent; boo
 
 // ---------------------------------------------------------------- saved settings
 
-std::wstring iniPath() {
-    wchar_t p[MAX_PATH];
-    GetModuleFileNameW(nullptr, p, MAX_PATH);
-    std::wstring s = p;
-    return s.substr(0, s.find_last_of(L'\\') + 1) + L"genie.ini";
+bool canWrite(const std::wstring& file) {
+    bool exists = GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+    HANDLE f = exists ? CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr)
+                      : CreateFileW((file + L".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return exists && GetLastError() == ERROR_SHARING_VIOLATION;  // only in use just now
+    CloseHandle(f);
+    return true;
+}
+
+// Next to genie.exe or, where that is not allowed (as in Program Files), in the user's own folder.
+const std::wstring& iniPath() {
+    static const std::wstring path = [] {
+        wchar_t p[MAX_PATH];
+        GetModuleFileNameW(nullptr, p, MAX_PATH);
+        std::wstring s = p, own;
+        s = s.substr(0, s.find_last_of(L'\\') + 1) + L"genie.ini";
+        if (canWrite(s) || !GetEnvironmentVariableW(L"APPDATA", p, MAX_PATH)) return s;
+        own = std::wstring(p) + L"\\Genie";
+        CreateDirectoryW(own.c_str(), nullptr);
+        own += L"\\genie.ini";
+        CopyFileW(s.c_str(), own.c_str(), TRUE);  // start from the settings that came with it, if any
+        return own;
+    }();
+    return path;
 }
 
 std::wstring section(int c, int e) { return std::wstring(g_effects[c].key) + L"." + g_effects[c].effects[e].key; }

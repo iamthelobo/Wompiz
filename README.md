@@ -45,7 +45,8 @@ look the way it does, such as flame height and colour for Burn. Colour sliders s
 the effect on the settings window itself. "Reset this effect" puts one effect back to its defaults, "Reset all effects"
 everything.
 
-Everything is saved in `genie.ini`, next to `genie.exe`: the chosen effects under `[Genie]`, and what you changed under
+Everything is saved in `genie.ini`, next to `genie.exe` (or, if that folder is protected, in
+`%APPDATA%\Genie`): the chosen effects under `[Genie]`, and what you changed under
 one heading per effect, such as `[Closing.Burn]`. Settings from older versions are carried over.
 
 "Start Genie when I sign in" adds this copy of `genie.exe` to your Windows startup list (the per-user `Run` key). It
@@ -126,6 +127,8 @@ Two things are changed while Genie runs, and both are undone when it quits:
 - A window that opens appears later than it would without an effect, by the length of the effect and about a tenth of a second.
 - The edge or title bar of an opening window may show for one screen refresh before the effect, mostly with always-on-top windows.
   A program that shows a window it had prepared earlier may flash a little more.
+- Windows that fade themselves in open without an effect.
+- If the graphics driver is restarted or updated, Genie restarts itself, which closes its settings window.
 - When several windows open at the same moment, only one of them gets the effect. Dialogs, and windows on a rotated screen, open as usual.
 - The window's shadow is missing during the animation.
 - Pop-ups that belong to a window appear before the window does on restore.

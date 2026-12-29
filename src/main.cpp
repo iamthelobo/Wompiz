@@ -154,14 +154,29 @@ static bool eligible(HWND h) {
 // ---------------------------------------------------------------- arming (hide while minimized)
 
 // Property value: bit0 = present, bit1 = window was already layered, bits 8-15 = its old alpha.
-// Both wait for the other app to respond, so arming runs on its own thread (App::armLater).
-// The lock keeps an arm and a disarm from interleaving and recording the wrong state.
-static std::mutex g_armLock;
+// Both wait for the other app to respond, which may take forever, so they never run on the main thread.
+// The locks keep an arm and a disarm of the same window from interleaving and recording the wrong state.
+static std::timed_mutex& lockOf(HWND h) {
+    static std::timed_mutex locks[64];
+    return locks[((UINT_PTR)h >> 1) % 64];
+}
+
+// Runs something on a thread of its own. Nobody waits for it: a stuck program must not hold up Genie.
+static std::atomic<int> g_jobs{0};
+template <class F> static void aside(F f) {
+    ++g_jobs;
+    std::thread([f] { f(); --g_jobs; }).detach();
+}
+
+static bool answers(HWND h, UINT ms) {
+    DWORD_PTR r;
+    return SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, ms, &r) != 0;
+}
 
 static std::atomic<HWND> g_wobbling{nullptr};    // window being dragged as jelly
 static std::atomic<HWND> g_cannotHide{nullptr};  // set when that window turned out not to allow it
 
-// Needs g_armLock.
+// Needs the window's lock.
 static bool hide(HWND h, BYTE to) {
     if (GetPropW(h, kProp)) return true;
     if (IsHungAppWindow(h)) return false;
@@ -186,22 +201,30 @@ static bool hide(HWND h, BYTE to) {
 }
 
 static bool arm(HWND h) {
-    std::lock_guard<std::mutex> l(g_armLock);
+    std::lock_guard<std::timed_mutex> l(lockOf(h));
     return IsIconic(h) && hide(h, 0);  // unless restored again in the meantime
 }
 
 // An alpha of 1 cannot be seen either, but unlike 0 it leaves the window clickable.
 static void hideForDrag(HWND h) {
-    std::lock_guard<std::mutex> l(g_armLock);
+    std::lock_guard<std::timed_mutex> l(lockOf(h));
     if (g_wobbling == h && !hide(h, 1)) g_cannotHide = h;
 }
 
-static void disarm(HWND h) {
-    std::lock_guard<std::mutex> l(g_armLock);
+// Without patience, a window whose program does not answer stays layered. That cannot be seen.
+static void disarm(HWND h, bool patient = true) {
+    std::unique_lock<std::timed_mutex> l(lockOf(h), std::defer_lock);
+    if (patient) l.lock();
+    else if (!l.try_lock_for(std::chrono::milliseconds(300))) return;  // still being hidden; the guard will see to it
     UINT_PTR saved = (UINT_PTR)GetPropW(h, kProp);
     if (!saved) return;
-    SetLayeredWindowAttributes(h, 0, (BYTE)(saved >> 8), LWA_ALPHA);
-    if (!(saved & 2)) {
+    // If the program has changed the opacity itself meanwhile, as one that fades in does, then that is how it should be.
+    COLORREF key;
+    BYTE alpha;
+    DWORD flags;
+    bool theirs = GetLayeredWindowAttributes(h, &key, &alpha, &flags) && (flags != LWA_ALPHA || alpha > 1);  // ours is 0 or 1
+    if (!theirs) SetLayeredWindowAttributes(h, 0, (BYTE)(saved >> 8), LWA_ALPHA);  // this does not wait
+    if (!theirs && !(saved & 2) && (patient || answers(h, 200))) {
         SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_LAYERED);
         RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
     }
@@ -211,7 +234,7 @@ static void disarm(HWND h) {
 int repairAll() {
     int n = 0;
     EnumWindows([](HWND h, LPARAM p) -> BOOL {
-        if (GetPropW(h, kProp)) { disarm(h); ++*(int*)p; }
+        if (GetPropW(h, kProp)) { disarm(h, false); ++*(int*)p; }
         return TRUE;
     }, (LPARAM)&n);
     return n;
@@ -477,11 +500,11 @@ public:
         return check(DCompositionCreateDevice(dxgi_.Get(), IID_PPV_ARGS(&dcomp_)), "DirectComposition") && build();
     }
 
-    void displayChanged() {
+    bool displayChanged() {
         std::vector<RECT> now = monitors();
         bool same = now.size() == surfaces_.size();
         for (size_t i = 0; same && i < now.size(); ++i) same = EqualRect(&now[i], &surfaces_[i].rc);
-        if (!same) build();
+        return same || build();
     }
 
     // Draws one frame. Each monitor has its own overlay, and only those with something on them are touched.
@@ -1071,6 +1094,7 @@ public:
     Capture cap;
     TaskbarLocator bar;
     Desk desk;
+    bool lost = false;  // the graphics driver was restarted or replaced
 
     bool init(HINSTANCE inst) {
         if (!gfx.init(inst) || !cap.init(gfx.dev.Get())) return false;
@@ -1088,7 +1112,7 @@ public:
         if (entrance_) stopEntrance();
         for (auto& v : veiled_) v.hiding->cancelled = true;
         watchOpening(false);
-        arming_.clear();  // waits for any that are still running
+        for (double t = nowMs(); g_jobs && nowMs() - t < 500;) Sleep(5);
         cap.stop();
         bar.stop();
         anims_.clear();
@@ -1260,6 +1284,8 @@ public:
         expecting(t);
         if (t - lastPoll_ < 30) return;
         lastPoll_ = t;
+        if (FAILED(gfx.dev->GetDeviceRemovedReason())) lost = true;
+        std::erase_if(returning_, [&](auto& e) { return *e.second && t - *e.second > 1000; });
 
         for (auto it = snaps_.begin(); it != snaps_.end();) {
             HWND h = it->first;
@@ -1272,9 +1298,10 @@ public:
             }
             // Never leave a window hidden once it is no longer minimized. This can notice a restore
             // before its event arrives; the event then finds the animation already running.
-            if (!find(h) && !IsIconic(h) && GetPropW(h, kProp) && g_wobbling != h && !(entrance_ && entrance_->h == h)) {
+            if (!find(h) && !IsIconic(h) && GetPropW(h, kProp) && g_wobbling != h && !(entrance_ && entrance_->h == h) && !returning(h) &&
+                std::none_of(veiled_.begin(), veiled_.end(), [&](auto& v) { return v.h == h; })) {
                 if (IsWindowVisible(h)) restoring(h);
-                else disarm(h);
+                else putBack(h);
             }
             ++it;
         }
@@ -1382,7 +1409,7 @@ public:
         if (wobble_ && wobble_->frames == 1) {
             // The image is up, so the real window can go.
             HWND h = wobble_->h;
-            arming_.push_back(std::async(std::launch::async, [h] { hideForDrag(h); }));
+            aside([h] { hideForDrag(h); });
         }
         std::erase_if(ghosts_, [&](Ghost& g) {
             if (g.p < 1 && !(IsWindow(g.h) && IsWindowVisible(g.h))) return false;
@@ -1406,17 +1433,32 @@ public:
     }
 
 private:
-    void tidyArming() {
-        std::erase_if(arming_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+    // Makes a hidden window visible again, without waiting for its program.
+    void putBack(HWND h) {
+        auto done = std::make_shared<std::atomic<double>>(0.0);
+        returning_[h] = done;
+        aside([h, done] { disarm(h); *done = nowMs(); });
+    }
+
+    bool returning(HWND h) const {
+        auto it = returning_.find(h);
+        return it != returning_.end() && *it->second == 0;
+    }
+
+    // Whether the image over a window that was put back can go: it needs a moment to repaint.
+    bool settled(HWND h, double since) const {
+        auto it = returning_.find(h);
+        if (it == returning_.end()) return nowMs() - since > 80;
+        double done = *it->second;
+        return done ? nowMs() - std::max(since, done) > 80 : nowMs() - since > 500;
     }
 
     void armLater(HWND h) {
-        if (GetPropW(h, kProp)) return;
-        tidyArming();
-        arming_.push_back(std::async(std::launch::async, [h] {
+        if (GetPropW(h, kProp) && !returning(h)) return;
+        aside([h] {
             for (int i = 0; i < 15 && !IsIconic(h); ++i) Sleep(2);  // the event can come slightly early
             if (!arm(h)) logf("did not arm %p (restored already, elevated, or custom layered)", (void*)h);
-        }));
+        });
     }
 
     Anim* find(HWND h) {
@@ -1518,7 +1560,7 @@ private:
         if (exists) DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
         MONITORINFO mi = {sizeof mi};
         GetMonitorInfoW(MonitorFromRect(&it->second.rect, MONITOR_DEFAULTTONEAREST), &mi);
-        if (!show || (exists && (IsIconic(h) || GetPropW(h, kProp) || cloaked == DWM_CLOAKED_SHELL)) ||
+        if (!show || (exists && (IsIconic(h) || (GetPropW(h, kProp) && !returning(h)) || cloaked == DWM_CLOAKED_SHELL)) ||
             EqualRect(&mi.rcMonitor, &it->second.rect)) {
             if (covered && !animating()) gfx.frame({});
             return;
@@ -1561,7 +1603,11 @@ private:
         if (pid == GetCurrentProcessId() && c != kSettingsClass) return false;
         LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || !(style & WS_MINIMIZEBOX)) return false;
-        DWORD affinity = 0;
+        COLORREF key;
+        BYTE alpha;
+        DWORD flags, affinity = 0;
+        if (!hiddenByUs && (ex & WS_EX_LAYERED) &&
+            (!GetLayeredWindowAttributes(h, &key, &alpha, &flags) || flags != LWA_ALPHA || alpha < 255)) return false;  // fades in by itself
         if (GetWindowDisplayAffinity(h, &affinity) && affinity != WDA_NONE) return false;
         RECT r;  // Store apps only get their real size later
         return c != L"Windows.UI.Core.CoreWindow" && GetWindowRect(h, &r) && !fullscreen(h) &&
@@ -1635,14 +1681,11 @@ private:
 
     std::shared_ptr<Hiding> hideNew(HWND h) {
         auto w = std::make_shared<Hiding>();
-        tidyArming();
-        arming_.push_back(std::async(std::launch::async, [h, w] {
-            // Not while holding the lock: a program that is slow to start would hold up every other window.
-            DWORD_PTR answer;
-            bool ok = SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 600, &answer);
-            std::lock_guard<std::mutex> l(g_armLock);
+        aside([h, w] {
+            bool ok = answers(h, 600);
+            std::lock_guard<std::timed_mutex> l(lockOf(h));
             w->state = ok && !w->cancelled && hide(h, 1) ? Hiding::HIDDEN : Hiding::REFUSED;
-        }));
+        });
         return w;
     }
 
@@ -1690,7 +1733,7 @@ private:
             return;
         }
         if (e.handover) {
-            if (t - e.handover > 80) {
+            if (settled(e.h, e.handover)) {
                 logf("open done: %d frames, slowest %.1f ms", e.frames, e.worst);
                 if (cap.hwnd == e.h) cap.stop();
                 holdCapture_ = t + 200;
@@ -1742,8 +1785,7 @@ private:
     // Shows the window again. That waits for its program too.
     void letGo(HWND h, Hiding& hiding) {
         hiding.cancelled = true;
-        tidyArming();
-        arming_.push_back(std::async(std::launch::async, [h] { disarm(h); }));
+        putBack(h);
     }
 
     void stopEntrance() {
@@ -1780,7 +1822,6 @@ private:
     // ---- dragging
 
     void dragStarted(HWND h) {
-        if (entrance_) stopEntrance();  // both need the capture
         if (!enabled(DRAGGING) || rigid_.count(h) || find(h) || !eligible(h) || !visibleRect(h, dragRect_)) return;
         drag_ = h;
         dragSeen_ = nowMs();
@@ -1794,6 +1835,7 @@ private:
         dragVersion_ = 0;
         if (cap.hwnd != h) {  // no recent image: wait for a new one
             if (snaps_.count(h)) dragVersion_ = snaps_[h].version;
+            if (entrance_) return;  // that needs the capture for a moment longer; dragging() starts it then
             grab();
             if (!cap.start(h)) drag_ = nullptr;
         }
@@ -1813,7 +1855,12 @@ private:
             if (wobble_ && wobble_->h == h) stopWobble();
         }
         RECT r;
-        if (!drag_ || wobble_ || rigid_.count(drag_) || !visibleRect(drag_, r)) return;
+        if (!drag_ || wobble_ || rigid_.count(drag_) || returning(drag_) || !visibleRect(drag_, r)) return;
+        if (cap.hwnd != drag_ && !entrance_) {
+            if (snaps_.count(drag_)) dragVersion_ = snaps_[drag_].version;
+            if (!cap.start(drag_)) { drag_ = nullptr; return; }
+        }
+        if (entrance_ && entrance_->h == drag_) return;
         if (cap.hwnd == drag_) grab();
         if (width(r) != width(dragRect_) || height(r) != height(dragRect_)) { dragRect_ = r; return; }
         if (EqualRect(&r, &dragRect_)) return;
@@ -1863,7 +1910,7 @@ private:
         if (w.handover) {
             shadow = (float)std::clamp(1 - (t - w.handover) / 80, 0.0, 1.0);  // the real one is back
             w.rest();
-            if (t - w.handover > 80) {
+            if (settled(w.h, w.handover)) {
                 logf("wobble done: %d frames, slowest %.1f ms", w.frames, w.worst);
                 wobble_.reset();
                 return;
@@ -1896,7 +1943,7 @@ private:
     }
 
     void showAgain(HWND h) {
-        disarm(h);
+        putBack(h);
         if (cap.hwnd == h) cap.stop();  // drop frames taken while it was hidden
         holdCapture_ = nowMs() + 200;
     }
@@ -1965,8 +2012,9 @@ private:
         }
         auto it = snaps_.find(h);
         if (it != snaps_.end()) it->second.shown = true;
+        if (returning(h)) return;
         if (!GetPropW(h, kProp) || it == snaps_.end() || !it->second.srv || !enabled(MINIMIZING)) {
-            disarm(h);
+            putBack(h);
             return;
         }
         Anim a = {h, -1, 1.0};
@@ -2019,7 +2067,7 @@ private:
         if (a.waiting) return false;
         if (a.dir > 0 && a.p >= 1) {
             if (IsIconic(a.h)) armLater(a.h);
-            else disarm(a.h);
+            else putBack(a.h);
             logf("minimize done: %d frames, slowest %.1f ms, armed=%d", a.frames, a.worst, GetPropW(a.h, kProp) != nullptr);
             return true;
         }
@@ -2027,11 +2075,11 @@ private:
             if (!a.handover) {
                 a.handover = nowMs();
                 gfx.raise();  // the restored window may be on top of us; cover it while it repaints
-                disarm(a.h);
+                putBack(a.h);
                 if (cap.hwnd == a.h) cap.stop();  // drop frames taken while it was transparent
                 holdCapture_ = nowMs() + 200;
             }
-            if (nowMs() - a.handover > 80) {
+            if (settled(a.h, a.handover)) {
                 logf("restore done: %d frames, slowest %.1f ms", a.frames, a.worst);
                 return true;
             }
@@ -2041,7 +2089,7 @@ private:
 
     std::map<HWND, Snapshot> snaps_;
     std::vector<Anim> anims_;
-    std::vector<std::future<void>> arming_;
+    std::map<HWND, std::shared_ptr<std::atomic<double>>> returning_;  // being made visible again; when that was done, or 0
     std::vector<HWND> prime_;
     double primeStart_ = 0;
     double lastFrameEnd_ = 0, warmUntil_ = 0;
@@ -2085,9 +2133,26 @@ static int guard(DWORD pid, int minAnimate) {
     }
     // A newer instance looks after its own windows and settings.
     if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kMutex)) { CloseHandle(m); return 0; }
-    repairAll();
     setMinAnimate(minAnimate);
+    repairAll();
     return 0;
+}
+
+// Starts Genie anew with the same options, after the graphics driver was restarted or replaced.
+static void restart(int argc, wchar_t** argv, int count) {
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring cmd = L'"' + std::wstring(exe) + L'"';
+    for (int i = 1; i < argc; ++i) {
+        if (!lstrcmpW(argv[i], L"--restarted")) { i += 2; continue; }
+        cmd += L" \"" + std::wstring(argv[i]) + L'"';
+    }
+    cmd += L" --restarted " + std::to_wstring(GetCurrentProcessId()) + L' ' + std::to_wstring(count);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
@@ -2095,6 +2160,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     loadSettings();
+    int restarts = 0;  // in quick succession
+    ULONGLONG began = GetTickCount64();
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a == L"--guard" && i + 2 < argc) return guard(_wtoi(argv[i + 1]), _wtoi(argv[i + 2]));
@@ -2111,7 +2178,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (a == L"--duration" && i + 1 < argc) g_durationMs = std::clamp(_wtoi(argv[++i]), 50, 10000);
         else if (a == L"--always-ready") g_alwaysReady = true;
         else if (a == L"--target" && i + 1 < argc) swscanf(argv[++i], L"%ld,%ld", &g_fixedTarget.x, &g_fixedTarget.y);
-        else if (a == L"--log" && i + 1 < argc) g_log = _wfopen(argv[++i], L"w");
+        else if (a == L"--restarted" && i + 2 < argc) {
+            restarts = _wtoi(argv[i + 2]);
+            if (HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, _wtoi(argv[i + 1]))) {
+                WaitForSingleObject(p, 10000);
+                CloseHandle(p);
+            }
+            i += 2;
+        }
+    }
+    for (int i = 1; i + 1 < argc && !g_log; ++i) {
+        if (!lstrcmpW(argv[i], L"--log")) g_log = _wfopen(argv[i + 1], restarts ? L"a" : L"w");
     }
 
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutex);
@@ -2138,12 +2215,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     int exitCode = 0;
     {
-        App app;
-        if (!app.init(inst)) {
-            app.bar.stop();
+        std::optional<App> holder;
+        // A driver that is being replaced can take a while to come back.
+        for (int tries = restarts ? 30 : 1; !holder; --tries) {
+            holder.emplace();
+            if (holder->init(inst)) break;
+            holder->bar.stop();
+            holder.reset();
+            if (tries > 1) { Sleep(1000); continue; }
             MessageBoxW(nullptr, L"Genie could not start its graphics. Run it with --log genie.log for details.", L"Genie", MB_OK | MB_ICONERROR);
             return 1;
         }
+        App& app = *holder;
 
         int minAnimate = getMinAnimate();
         wchar_t exe[MAX_PATH], cmd[MAX_PATH + 64];
@@ -2158,7 +2241,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             return 1;
         }
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
 
         g_userAnimates = minAnimate != 0;
         setMinAnimate(0);
@@ -2182,14 +2264,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 DispatchMessageW(&m);
             }
             if (g_displayChanged.exchange(false)) {
-                app.gfx.displayChanged();
+                if (!app.gfx.displayChanged()) app.lost = true;
                 app.desk.stop();  // comes back by itself
             }
             app.handleEvents();
             app.watch();
             app.poll();
+            if (app.lost) { exitCode = 2; break; }
             if (app.needsFrame()) {
-                if (!app.renderFrame()) { exitCode = 2; break; }  // graphics device lost
+                app.lost = !app.renderFrame();
             } else {
                 // Look more often while the pointer is somewhere that matters, to catch the press in time.
                 LARGE_INTEGER due;
@@ -2207,9 +2290,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         app.shutdown();  // before the settings window goes: it may be hidden, and must be running to be un-hidden
         setMinAnimate(minAnimate);
         stopUi();
+        if (exitCode == 2) TerminateProcess(pi.hProcess, 0);  // everything is back in place, and the next Genie brings its own guard
+        CloseHandle(pi.hProcess);
     }
     ReleaseMutex(mutex);
     CloseHandle(mutex);
-    if (g_log) fclose(g_log);
+    if (exitCode == 2) {
+        restarts = GetTickCount64() - began < 60000 ? restarts + 1 : 1;
+        logf("the graphics device was lost");
+        if (restarts <= 5) restart(argc, argv, restarts);
+        else MessageBoxW(nullptr, L"Genie has stopped, because the graphics driver keeps failing.", L"Genie", MB_OK | MB_ICONERROR);
+    }
+    if (FILE* f = g_log) {
+        g_log = nullptr;
+        fclose(f);
+    }
+    if (g_jobs) TerminateProcess(GetCurrentProcess(), exitCode);  // still waiting for a stuck program; the guard puts its window right
     return exitCode;
 }
