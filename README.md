@@ -2,7 +2,8 @@
 
 Compiz-style window effects for Windows 11, with nothing injected into other programs. C++ and Direct3D 11.
 A prototype. Inspired by Compiz, but not affiliated with it.
-![A window minimizing, burning, folding into a paper plane, wobbling and dissolving into code](docs/wompiz.gif)
+
+![Windows minimizing, burning, turning to sand, being thrown and switched with Alt+Tab, then snow, and fire drawn with the mouse](docs/wompiz.gif)
 
 - **Minimizing:** Genie (as on macOS), Magic Lamp (the same with waves), Zoom, Spin, Flip, Swirl, Dream, Paper Plane, Bounce
   or Ribbons, in and out of the taskbar button.
@@ -35,9 +36,25 @@ Closing:
 
 ![The twenty closing effects](docs/closing.png)
 
+Alt+Tab as Cover Flow, Ring, Flip 3D and Exposé:
+
+![The four Alt+Tab styles](docs/switching.gif)
+
+Throwing, rolling up, see-through, dimming and zooming:
+
+![A window being thrown, rolled up and made see-through, the rest being dimmed, and the screen zoomed in](docs/windows.gif)
+
+Weather:
+
+![Snow piling up on windows, rain, autumn leaves, fireflies and fireworks](docs/weather.gif)
+
+Drawing, and stardust behind the pointer:
+
+![Fire, sparks, ice, neon light and fireworks drawn with the mouse, and stardust behind the pointer](docs/drawing.gif)
+
 ## Download
 
-Get the zip from the [latest release](https://github.com/iamthelobo/Genie/releases/latest), unpack it to a folder where it can
+Get the zip from the [latest release](https://github.com/iamthelobo/Wompiz/releases/latest), unpack it to a folder where it can
 stay, and run `wompiz.exe`. There is no installer. It needs 64-bit Windows 11.
 
 The program is not signed, so Windows may show "Windows protected your PC" the first time. "More info", then "Run anyway",
@@ -91,10 +108,7 @@ closes it. Show desktop brings the windows back the second time. Pressing a mous
 
 Everything is saved in `wompiz.ini`, next to `wompiz.exe` (or, if that folder is protected, in
 `%APPDATA%\Wompiz`): the chosen effects under `[Wompiz]`, and what you changed under
-one heading per effect, such as `[Closing.Burn]`, and the hot corners under `[Corners]`. Settings from older versions are carried over.
-
-To go from Genie to Wompiz, put `wompiz.exe` in the folder where `genie.exe` is and run it. It closes Genie if that is running, copies the settings
-from `genie.ini`, and starts with Windows if Genie did. After that, `genie.exe` and `genie.ini` can be deleted.
+one heading per effect, such as `[Closing.Burn]`, and the hot corners under `[Corners]`.
 
 "Start Wompiz when I sign in" adds this copy of `wompiz.exe` to your Windows startup list (the per-user `Run` key). It
 can also be switched off in Task Manager under Startup apps. If you move the folder, tick it again.
