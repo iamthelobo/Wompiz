@@ -1821,7 +1821,7 @@ public:
             }
         }
 
-        // Windows has one switch for its minimize and maximize animations. Keep it off for the genie, and
+        // Windows has one switch for its minimize and maximize animations. Keep it off for these effects, and
         // turn it on just while a window may be maximized, restored down or snapped.
         // Windows acts on Win+Up too fast to catch the arrow in time, so the Windows key alone turns it on.
         // Once Win+Down has restored a window it looks like a minimize until the key is let go; ignore that.
@@ -3410,19 +3410,6 @@ static int guard(DWORD pid, int minAnimate) {
     return 0;
 }
 
-// From when it was called Genie. Both at once would do everything twice.
-static bool closeGenie() {
-    HWND h = FindWindowW(L"GeniePrototype.Messages", nullptr);
-    if (!h) return true;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    PostMessageW(h, WM_CLOSE, 0, 0);
-    bool closed = p && WaitForSingleObject(p, 5000) == WAIT_OBJECT_0;
-    if (p) CloseHandle(p);
-    return closed;
-}
-
 // Starts Wompiz anew with the same options, after the graphics driver was restarted or replaced.
 static void restart(int argc, wchar_t** argv, int count) {
     wchar_t exe[MAX_PATH];
@@ -3487,13 +3474,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         return 0;
     }
-    // Genie's own mark. With it, a Genie started now stops at once, and the guard of the one closed here leaves everything to Wompiz.
-    CreateMutexW(nullptr, FALSE, L"Local\\GeniePrototype.Running");
-    if (!closeGenie()) {
-        MessageBoxW(nullptr, L"Wompiz is the new name of Genie, which is still running. Quit Genie first.", L"Wompiz", MB_OK | MB_ICONWARNING);
-        return 1;
-    }
-    takeOverStartup();
     repairAll();  // left over from a run that was killed together with its guard
 
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);  // it sleeps nearly always, but must react at once

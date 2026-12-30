@@ -52,34 +52,19 @@ bool canWrite(const std::wstring& file) {
     return true;
 }
 
-// It was called Genie at first. What was set then is copied, once, and the old file stays as it was.
-void takeOver(const std::wstring& ini, std::initializer_list<std::wstring> from) {
-    if (GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES) return;
-    for (auto& f : from)
-        if (CopyFileW(f.c_str(), ini.c_str(), TRUE)) break;
-    wchar_t chosen[4096];
-    if (!GetPrivateProfileSectionW(L"Genie", chosen, 4096, ini.c_str())) return;
-    WritePrivateProfileSectionW(L"Wompiz", chosen, ini.c_str());
-    WritePrivateProfileStringW(L"Genie", nullptr, nullptr, ini.c_str());
-}
-
 // Next to wompiz.exe or, where that is not allowed (as in Program Files), in the user's own folder.
 const std::wstring& iniPath() {
     static const std::wstring path = [] {
         wchar_t p[MAX_PATH];
         GetModuleFileNameW(nullptr, p, MAX_PATH);
-        std::wstring s = p, own, old;
+        std::wstring s = p, own;
         s.resize(s.find_last_of(L'\\') + 1);
-        old = s + L"genie.ini";
         s += L"wompiz.ini";
-        if (canWrite(s) || !GetEnvironmentVariableW(L"APPDATA", p, MAX_PATH)) {
-            takeOver(s, {old});
-            return s;
-        }
+        if (canWrite(s) || !GetEnvironmentVariableW(L"APPDATA", p, MAX_PATH)) return s;
         own = std::wstring(p) + L"\\Wompiz";
         CreateDirectoryW(own.c_str(), nullptr);
         own += L"\\wompiz.ini";
-        takeOver(own, {std::wstring(p) + L"\\Genie\\genie.ini", s, old});  // or start from the settings that came with it, if any
+        CopyFileW(s.c_str(), own.c_str(), TRUE);  // the first time, start from the settings that came with it, if any
         return own;
     }();
     return path;
@@ -1325,15 +1310,6 @@ static bool startupAllowed(const wchar_t* name) {
 }
 
 bool startsWithWindows() { return startupEntry(L"Wompiz", startupCommand()) && startupAllowed(L"Wompiz"); }
-
-void takeOverStartup() {
-    std::wstring old = startupCommand();
-    old = old.substr(0, old.find_last_of(L'\\') + 1) + L"genie.exe\"";
-    if (!startupEntry(L"Genie", old)) return;  // there is none, or it is for something else
-    if (startupAllowed(L"Genie") && !setStartsWithWindows(true)) return;
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Genie");
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, L"Genie");
-}
 
 bool setStartsWithWindows(bool on) {
     std::wstring cmd = startupCommand();

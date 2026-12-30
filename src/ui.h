@@ -23,6 +23,5 @@ void logf(const char* format, ...);
 void loadSettings();    // reads wompiz.ini, next to wompiz.exe
 bool startsWithWindows();
 bool setStartsWithWindows(bool on);
-void takeOverStartup();  // from when it was called Genie
 bool startUi(HINSTANCE inst);
 void stopUi();
