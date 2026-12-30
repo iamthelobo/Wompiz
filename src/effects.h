@@ -256,6 +256,12 @@ inline std::atomic<float> g_value[CATEGORIES][kMaxEffects][kMaxParams];
 // Goes with a hue: how saturated and how bright the colour is, compared to the effect's own (1).
 inline std::atomic<float> g_tint[CATEGORIES][kMaxEffects][2];
 
+// What pushing the mouse into a corner of the screen does. Top left, top right, bottom left, bottom right.
+enum Corner { CORNER_NOTHING, CORNER_EXPOSE, CORNER_DESKTOP, CORNER_CHOICES };
+struct CornerChoice { const wchar_t *key, *name; };
+inline const CornerChoice g_cornerChoices[CORNER_CHOICES] = {{L"Nothing", L"Nothing"}, {L"Expose", L"Expos\u00e9"}, {L"Desktop", L"Show desktop"}};
+inline std::atomic<int> g_corner[4];
+
 inline const Effect& chosen(int category) { return g_effects[category].effects[g_chosen[category]]; }
 inline bool enabled(int category) { return g_chosen[category] != 0; }
 

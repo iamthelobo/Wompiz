@@ -28,6 +28,8 @@ namespace {
 std::thread g_keys;
 DWORD g_engine;                     // the thread that is told about them
 std::atomic<bool> g_active{false};  // from Alt+Tab until Alt is let go
+std::atomic<bool> g_altTab{false}, g_open{false};  // see watchKeys
+bool g_eaten[256];                  // keys whose release is to be kept from others too
 
 std::wstring classOf(HWND h) {
     wchar_t b[256] = {};
@@ -35,17 +37,8 @@ std::wstring classOf(HWND h) {
     return b;
 }
 
-// A game or a video that fills the screen keeps the real Alt+Tab. The desktop fills it too.
-bool leaveAlone() {
-    HWND h = GetForegroundWindow();
-    if (!h || !fullscreen(h)) return false;
-    std::wstring c = classOf(h);
-    return c != L"Progman" && c != L"WorkerW";
-}
-
 // Every key press waits for this, so it only passes on what it sees.
 LRESULT CALLBACK keyProc(int code, WPARAM w, LPARAM l) {
-    static bool eaten[256];  // keys whose release is to be kept from others too
     static DWORD stepped;
     auto next = [&] { return CallNextHookEx(nullptr, code, w, l); };
     auto tell = [](SwitchKey k) { PostThreadMessageW(g_engine, WM_SWITCHKEY, k, 0); };
@@ -56,31 +49,37 @@ LRESULT CALLBACK keyProc(int code, WPARAM w, LPARAM l) {
     bool alt = key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
     if (k.flags & LLKHF_UP) {
         if (alt && g_active.exchange(false)) tell(SWITCH_COMMIT);
-        if (!eaten[key]) return next();
-        eaten[key] = false;
+        if (!g_eaten[key]) return next();
+        g_eaten[key] = false;
         return 1;
     }
     if (alt || key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT || key == 0xE8) return next();
-    if (!(k.flags & LLKHF_ALTDOWN)) {  // its release went unseen
-        if (g_active.exchange(false)) tell(SWITCH_COMMIT);
-        return next();
-    }
+    bool held = k.flags & LLKHF_ALTDOWN;
+    if (!held && g_active.exchange(false)) tell(SWITCH_COMMIT);  // its release went unseen
     if (!g_active) {
-        if (key != VK_TAB || down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN) || leaveAlone()) return next();
-        g_active = true;
+        bool more = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
+        static const int ours[] = {VK_TAB, VK_RIGHT, VK_LEFT, VK_UP, VK_DOWN, VK_RETURN, VK_SPACE, VK_ESCAPE};
+        // A game or a video that fills the screen keeps the real Alt+Tab.
+        if (held && g_altTab && key == VK_TAB && !more && !leaveAlone(GetForegroundWindow())) g_active = true;
+        else if (held || more || !g_open || std::find(std::begin(ours), std::end(ours), key) == std::end(ours)) {
+            // Typing goes to the active window, so that should be seen.
+            if (g_open.exchange(false)) tell(SWITCH_CANCEL);
+            g_eaten[key] = false;
+            return next();
+        }
     }
-    bool again = eaten[key];
-    eaten[key] = true;
+    bool again = g_eaten[key];
+    g_eaten[key] = true;
     if (again && k.time - stepped < 110) return 1;  // held down: not faster than can be followed
     stepped = k.time;
     switch (key) {
         case VK_TAB: tell(down(VK_SHIFT) ? SWITCH_PREVIOUS : SWITCH_NEXT); break;
-        case VK_RIGHT: tell(SWITCH_NEXT); break;
-        case VK_LEFT: tell(SWITCH_PREVIOUS); break;
+        case VK_RIGHT: tell(SWITCH_RIGHT); break;
+        case VK_LEFT: tell(SWITCH_LEFT); break;
         case VK_UP: tell(SWITCH_UP); break;
         case VK_DOWN: tell(SWITCH_DOWN); break;
-        case VK_RETURN: case VK_SPACE: g_active = false; tell(SWITCH_COMMIT); break;
-        case VK_ESCAPE: g_active = false; tell(SWITCH_CANCEL); break;
+        case VK_RETURN: case VK_SPACE: g_active = g_open = false; tell(SWITCH_COMMIT); break;
+        case VK_ESCAPE: g_active = g_open = false; tell(SWITCH_CANCEL); break;
     }
     return 1;
 }
@@ -192,7 +191,17 @@ void roundedBox(Gdiplus::GraphicsPath& path, float w, float h, float corner) {
 
 }  // namespace
 
-void watchKeys(bool on) {
+// The desktop fills the screen as well.
+bool leaveAlone(HWND h) {
+    if (!h || !fullscreen(h)) return false;
+    std::wstring c = classOf(h);
+    return c != L"Progman" && c != L"WorkerW";
+}
+
+void watchKeys(bool altTab, bool open) {
+    g_altTab = altTab;
+    g_open = open;
+    bool on = altTab || open;
     if (on == g_keys.joinable()) return;
     if (!on) {
         PostThreadMessageW(GetThreadId((HANDLE)g_keys.native_handle()), WM_QUIT, 0, 0);
@@ -201,6 +210,7 @@ void watchKeys(bool on) {
         return;
     }
     g_engine = GetCurrentThreadId();
+    std::fill(std::begin(g_eaten), std::end(g_eaten), false);
     std::promise<void> ready;
     g_keys = std::thread([&ready] {
         // Its own thread, so that typing never has to wait for a frame to be drawn.
@@ -215,7 +225,7 @@ void watchKeys(bool on) {
     ready.get_future().wait();
 }
 
-void keysDone() { g_active = false; }
+void keysDone() { g_active = g_open = false; }
 
 HWND switchable(HWND h) {
     h = h ? GetAncestor(h, GA_ROOT) : nullptr;

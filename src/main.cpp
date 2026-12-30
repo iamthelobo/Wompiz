@@ -27,6 +27,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <propsys.h>
+#include <shldisp.h>
 #include <appmodel.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -572,6 +573,12 @@ public:
         return 1;
     }
 
+    std::vector<RECT> screens() const {
+        std::vector<RECT> v;
+        for (auto& s : surfaces_) v.push_back(s.rc);
+        return v;
+    }
+
     // Normally the overlays let the mouse through to what is below them.
     void clickable(const RECT& screen, bool on) {
         for (auto& s : surfaces_) {
@@ -647,7 +654,7 @@ private:
 
     static bool touches(const Surface& s, const Item& i) {
         RECT all, hit;
-        if (i.mode == MODE_COVER) return IntersectRect(&hit, &i.win, &s.rc);  // win is the screen it is for
+        if (i.mode == MODE_COVER) return IntersectRect(&hit, &i.win, &s.rc);  // win is where it can be seen
         UnionRect(&all, &i.win, &i.tgt);
         // Most effects reach some way outside the window.
         if (i.mode == MODE_EXPLODE || i.mode == MODE_SHATTER || i.mode == MODE_SAND || i.mode == MODE_PEEL || i.mode == MODE_GLITCH) InflateRect(&all, width(all) * 2, height(all) * 2);
@@ -1013,6 +1020,7 @@ struct Pictures {
         bool image, missing;  // whether it can be captured; whether there is nothing to show for it yet
         SIZE blank;
         int widest;           // room for its name
+        float unit;           // the scale of its monitor
     };
     struct Got {
         HWND h;
@@ -1040,7 +1048,7 @@ static ComPtr<ID3D11ShaderResourceView> texture(ID3D11Device* dev, const Picture
     return v;
 }
 
-static void makePictures(std::shared_ptr<Pictures> job, std::vector<Pictures::Want> wants, float unit,
+static void makePictures(std::shared_ptr<Pictures> job, std::vector<Pictures::Want> wants,
                          ComPtr<ID3D11Device> dev, ComPtr<ID3D11DeviceContext> ctx, DWORD engine) {
     auto deliver = [&](Pictures::Got g) {
         { std::lock_guard<std::mutex> l(job->m); job->got.push_back(std::move(g)); }
@@ -1049,11 +1057,11 @@ static void makePictures(std::shared_ptr<Pictures> job, std::vector<Pictures::Wa
     for (auto& w : wants) {
         if (job->cancelled) return;
         Pictures::Got g = {w.h};
-        Picture p = namePicture(w.h, unit, w.widest);
+        Picture p = namePicture(w.h, w.unit, w.widest);
         g.name = texture(dev.Get(), p);
         g.nameSize = {p.w, p.h};
         if (w.missing) {
-            p = blankPicture(w.h, unit, w.blank.cx, w.blank.cy);
+            p = blankPicture(w.h, w.unit, w.blank.cx, w.blank.cy);
             g.blank = texture(dev.Get(), p);
             g.blankSize = {p.w, p.h};
         }
@@ -1211,26 +1219,30 @@ struct Wobble {
 };
 
 // Alt+Tab, in one of two ways. Cover Flow: the windows stand in a row, turned towards the middle, where the selected
-// one faces you. Expose (`grid`): they shrink until all of them fit on the screen side by side.
+// one faces you. Expose (`grid`): they shrink until all of them fit on the screen side by side, each on its own monitor.
 struct Flow {
     struct Box { float x = 0, y = 0, w = 0, h = 0; };  // the middle, and the size
     struct Card {
         HWND h;
         RECT place = {};    // where it is on screen
         bool here = false;  // it can be seen there, so it sets out from there
+        SIZE full = {};     // how large it is, also if there is no image of it yet
         ComPtr<ID3D11ShaderResourceView> name, blank;
         SIZE nameSize = {}, blankSize = {};
         unsigned mips = 0;  // the version of its image that these were made for
         Box to, now;        // its place in the grid, and how far it has come if that changed
         int row = 0;
+        int screen = 0;     // which of the screens that is on
         float lit = 0;      // 1 = selected
     };
+    struct Screen { RECT rc; float unit; };
     std::vector<Card> cards;
+    std::vector<Screen> screens;  // what it takes up: every monitor for the grid, or else one
     bool grid = false;
     Box mark;               // the outline around the selected window
     POINT mouse = {};       // where the pointer was to begin with
     std::shared_ptr<Pictures> pictures;
-    RECT screen = {};
+    RECT screen = {};       // the monitor of the active window, and its scale
     float unit = 1;
     Tuning tune;
     double since = 0, begun = 0, last = 0, checked = 0, altSeen = 0;
@@ -1241,6 +1253,8 @@ struct Flow {
     bool still = false;             // nothing to draw until something changes
     bool idle = false;              // nothing moved in the last frame
     bool demo = false;
+    bool corner = false;            // opened with the mouse, so it stays until something is chosen
+    HWND front = nullptr;           // the active window at that time
     bool leaving = false;
     int chosen = -1;                // the card that flies to its place at the end
     HWND land = nullptr;            // its window, if that is being activated
@@ -1305,7 +1319,7 @@ public:
     }
 
     void shutdown() {
-        watchKeys(false);
+        watchKeys(false, false);
         stopFlow();
         if (entrance_) stopEntrance();
         for (auto& v : veiled_) v.hiding->cancelled = true;
@@ -1327,6 +1341,8 @@ public:
             if (e.id == EVENT_SYSTEM_FOREGROUND) {
                 gfx.raise();
                 used(e.h);
+                // Something else came up, such as the Start menu.
+                if (flow_ && flow_->corner && !flow_->leaving && GetForegroundWindow() != flow_->front) leaveFlow(false);
                 if (cover_ && e.h != cover_ && GetWindow(e.h, GW_OWNER) == cover_) dropCover();  // "save changes?"
             }
             else if (e.id == EVENT_SYSTEM_MOVESIZESTART) dragStarted(e.h);
@@ -1355,20 +1371,59 @@ public:
         } else if (step) {
             startFlow(k == SWITCH_NEXT ? 1 : -1, false, nullptr);
         } else if (flow_ && !flow_->demo && !flow_->leaving) {
-            if (k == SWITCH_UP || k == SWITCH_DOWN) stepRow(k == SWITCH_DOWN ? 1 : -1);
+            if (k == SWITCH_UP || k == SWITCH_DOWN) stepTo(0, k == SWITCH_DOWN ? 1 : -1);
+            else if (k == SWITCH_LEFT || k == SWITCH_RIGHT) stepTo(k == SWITCH_RIGHT ? 1 : -1, 0);
             else leaveFlow(k == SWITCH_COMMIT);
         }
     }
 
-    // In the grid, to the nearest window in the row above or below. A row by itself has neither.
-    void stepRow(int by) {
+    // The arrow keys. In the grid they go to the window that lies that way, on the next monitor if need be. If there
+    // is none, they go round on the same monitor.
+    void stepTo(int dx, int dy) {
         Flow& f = *flow_;
-        const Flow::Card& from = f.cards[f.selected()];
-        int rows = f.grid ? f.cards.back().row + 1 : 1, best = -1;
-        if (rows == 1) { f.step(by); return; }
-        for (int i = 0; i < f.count(); ++i)
-            if (f.cards[i].row == (from.row + by + rows) % rows &&
-                (best < 0 || std::abs(f.cards[i].to.x - from.to.x) < std::abs(f.cards[best].to.x - from.to.x))) best = i;
+        if (!f.grid) { f.step(dx + dy); return; }
+        const int selected = f.selected();
+        const Flow::Card& from = f.cards[selected];
+        // The window for which `far_` is least, among those it is not negative for.
+        auto nearest = [&](auto far_) {
+            int best = -1;
+            float least = 0;
+            for (int i = 0; i < f.count(); ++i) {
+                float d = i == selected ? -1 : far_(f.cards[i]);
+                if (d >= 0 && (best < 0 || d < least)) best = i, least = d;
+            }
+            return best;
+        };
+        auto inRow = [&](int screen, int row) {
+            return nearest([&](const Flow::Card& c) { return c.screen == screen && c.row == row ? std::abs(c.to.x - from.to.x) : -1.f; });
+        };
+        int rows = 0;
+        for (auto& c : f.cards)
+            if (c.screen == from.screen) rows = std::max(rows, c.row + 1);
+        int best = -1;
+        if (dx) best = nearest([&](const Flow::Card& c) { return c.screen == from.screen && c.row == from.row ? (c.to.x - from.to.x) * dx : -1.f; });
+        else if (from.row + dy >= 0 && from.row + dy < rows) best = inRow(from.screen, from.row + dy);
+        if (best < 0) {
+            const RECT& r = f.screens[from.screen].rc;
+            int next = nearest([&](const Flow::Card& c) {
+                const RECT& o = f.screens[c.screen].rc;
+                LONG gap = dx > 0 ? o.left - r.right : dx < 0 ? r.left - o.right : dy > 0 ? o.top - r.bottom : r.top - o.bottom;
+                if (gap < 0) return -1.f;
+                // First the nearest monitor, there the row at about this height, and in that the window at this end.
+                float line = c.to.y + c.to.h / 2 - from.to.y - from.to.h / 2;
+                return dx ? gap * 1e4f + std::abs(line) : gap * 1e4f + std::abs(c.to.x - from.to.x) / 100 + (dy > 0 ? c.row : 1000 - c.row) * 100;
+            });
+            if (next >= 0 && dx) {
+                int screen = f.cards[next].screen, row = f.cards[next].row;
+                next = nearest([&](const Flow::Card& c) { return c.screen == screen && c.row == row ? (c.to.x - from.to.x) * dx : -1.f; });
+            }
+            best = next;
+        }
+        if (best < 0 && dy && rows > 1) best = inRow(from.screen, (from.row + dy + rows) % rows);
+        for (int i = 1; best < 0 && i < f.count(); ++i) {  // in reading order
+            int k = (selected + i * (dx + dy) + f.count() * f.count()) % f.count();
+            if (f.cards[k].screen == from.screen) best = k;
+        }
         if (best >= 0) f.step(best - f.goal);
     }
 
@@ -1572,7 +1627,8 @@ public:
         expecting(t);
         if (t - lastPoll_ < 30) return;
         lastPoll_ = t;
-        watchKeys(enabled(SWITCHING));
+        corners(t);
+        watchKeys(enabled(SWITCHING), flow_ && flow_->corner && !flow_->leaving);
         if (g_trySwitching.exchange(false) && !flow_ && enabled(SWITCHING)) startFlow(1, true, nullptr);
         if (FAILED(gfx.dev->GetDeviceRemovedReason())) lost = true;
         std::erase_if(returning_, [&](auto& e) { return *e.second && t - *e.second > 1000; });
@@ -1838,8 +1894,64 @@ private:
         recent_.insert(recent_.begin(), h);
     }
 
-    // `was`: the window that the last switch went to, if that is not over yet.
-    void startFlow(int step, bool demo, HWND was) {
+    // The corner of the desktop that the pointer is pushed into, or -1. Where another monitor follows, it is just passing.
+    static int cornerAt(POINT p) {
+        MONITORINFO mi = {sizeof mi};
+        if (!GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONULL), &mi)) return -1;
+        const RECT& r = mi.rcMonitor;
+        bool left = p.x < r.left + 2, top = p.y < r.top + 2;
+        if ((!left && p.x < r.right - 2) || (!top && p.y < r.bottom - 2)) return -1;
+        if (MonitorFromPoint({left ? r.left - 1 : r.right, p.y}, MONITOR_DEFAULTTONULL) ||
+            MonitorFromPoint({p.x, top ? r.top - 1 : r.bottom}, MONITOR_DEFAULTTONULL)) return -1;
+        return (top ? 0 : 2) + (left ? 0 : 1);
+    }
+
+    void corners(double t) {
+        POINT p;
+        if (!GetCursorPos(&p)) return;
+        if (cornerDone_) {  // once each time, and the hand may tremble
+            if (std::abs(p.x - cornerPoint_.x) < 40 && std::abs(p.y - cornerPoint_.y) < 40) return;
+            cornerDone_ = false;
+        }
+        int at = cornerAt(p);
+        if (at != corner_) corner_ = at, cornerSince_ = t;
+        if (at < 0) return;
+        // Whoever presses a button there is after something else, such as closing a maximized window.
+        bool pressed = drag_ || ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000);
+        if (!pressed && t - cornerSince_ < 200) return;
+        cornerDone_ = true;
+        cornerPoint_ = p;
+        int what = g_corner[at];
+        if (pressed || !what || leaveAlone(GetForegroundWindow()) || leaveAlone(GetAncestor(WindowFromPoint(p), GA_ROOT))) return;
+        logf("corner %d: %ls", at, g_cornerChoices[what].name);
+        if (flow_) {
+            if (flow_->corner && !flow_->leaving) leaveFlow(false);
+        } else if (what == CORNER_EXPOSE) {
+            startFlow(0, false, nullptr, true);
+        } else {
+            aside([] {
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                {
+                    ComPtr<IShellDispatch4> shell;
+                    if (check(CoCreateInstance(CLSID_Shell, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&shell)), "show desktop")) shell->ToggleDesktop();
+                }
+                CoUninitialize();
+            });
+        }
+    }
+
+    // How large a minimized window will be.
+    static SIZE sizeOnceRestored(HWND h) {
+        WINDOWPLACEMENT p = {sizeof p};
+        if (!GetWindowPlacement(h, &p)) return {};
+        RECT r = p.rcNormalPosition;
+        MONITORINFO mi = {sizeof mi};
+        if ((p.flags & WPF_RESTORETOMAXIMIZED) && GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) r = mi.rcWork;
+        return {width(r), height(r)};
+    }
+
+    // `was`: the window that the last switch went to, if that is not over yet. `corner`: opened with the mouse, always as Expose.
+    void startFlow(int step, bool demo, HWND was, bool corner = false) {
         double t = nowMs();
         Flow f;
         HWND active = was ? was : switchable(GetForegroundWindow());
@@ -1852,7 +1964,7 @@ private:
         if (cover_) dropCover();
         grab();
         // Letting go of Alt with nothing pressed in between, as far as the active window knows, would open its menu.
-        if (!demo) {
+        if (!demo && !corner) {
             INPUT in[2] = {};
             for (auto& i : in) i.type = INPUT_KEYBOARD, i.ki.wVk = 0xE8;  // means nothing to anyone
             in[1].ki.dwFlags = KEYEVENTF_KEYUP;
@@ -1861,42 +1973,58 @@ private:
         POINT p;
         GetCursorPos(&p);
         MONITORINFO mi = {sizeof mi};
-        HMONITOR mon = f.active && !IsIconic(active) ? MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        HMONITOR mon = f.active && !corner && !IsIconic(active) ? MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(mon, &mi);
         f.screen = mi.rcMonitor;
         f.unit = gfx.scaleAt(f.screen);
-        f.tune = tuning(SWITCHING, g_chosen[SWITCHING]);
+        int style = g_chosen[SWITCHING];
+        for (int e = 0; corner && e < (int)g_effects[SWITCHING].effects.size(); ++e)
+            if (g_effects[SWITCHING].effects[e].mode == MODE_EXPOSE) style = e;
+        f.tune = tuning(SWITCHING, style);
         if (f.tune.mode == MODE_NONE) return;  // switched off meanwhile
         f.grid = f.tune.mode == MODE_EXPOSE;
+        f.screens = {{f.screen, f.unit}};
+        if (f.grid)
+            for (const RECT& r : gfx.screens())
+                if (!EqualRect(&r, &f.screen)) f.screens.push_back({r, gfx.scaleAt(r)});
         f.mouse = p;
         std::vector<Pictures::Want> wants;
         for (HWND h : all) {
             Flow::Card c = {h};
-            c.here = visibleRect(h, c.place) && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == mon;
+            GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);  // of a minimized one, where it will be
+            for (size_t s = 1; s < f.screens.size(); ++s)
+                if (EqualRect(&f.screens[s].rc, &mi.rcMonitor)) c.screen = (int)s;
+            const float unit = f.screens[c.screen].unit;
+            c.here = visibleRect(h, c.place) && (f.grid || EqualRect(&mi.rcMonitor, &f.screen));
             auto s = snaps_.find(h);
             bool have = s != snaps_.end() && s->second.srv;
             if (have) freshen(c, s->second);
+            if (!IsIconic(h) && width(c.place) > 0) c.full = {width(c.place), height(c.place)};
+            else if (!have) c.full = sizeOnceRestored(h);
+            c.full = {std::max<LONG>(40, c.full.cx), std::max<LONG>(40, c.full.cy)};
             DWORD affinity = 0;
             bool secret = GetWindowDisplayAffinity(h, &affinity) && affinity != WDA_NONE;
-            SIZE blank = {LONG(800 * f.unit), LONG(500 * f.unit)};
-            if (c.here) blank = {std::max<LONG>(64, blank.cx), std::max<LONG>(64, MulDiv(blank.cx, height(c.place), width(c.place)))};
+            SIZE blank = {LONG(800 * unit), LONG(500 * unit)};
+            blank.cy = std::clamp<LONG>(MulDiv(blank.cx, c.full.cy, c.full.cx), 64, 4000);
             c.blankSize = blank;
-            wants.push_back({h, !secret && !IsIconic(h) && h != cap.hwnd, !have, blank, width(f.screen) / 2});
+            wants.push_back({h, !secret && !IsIconic(h) && h != cap.hwnd, !have, blank, width(f.screen) / 2, unit});
             f.cards.push_back(c);
         }
         if (f.grid) {
             arrange(f);
-            for (int i = 0; i < f.count(); ++i) wants[i].widest = std::max((int)f.cards[i].to.w, (int)(130 * f.unit));
+            for (int i = 0; i < f.count(); ++i) wants[i].widest = (int)std::max(f.cards[i].to.w + (f.tune.k[1] - 8) * wants[i].unit, 130 * wants[i].unit);
         }
         if (wants.size() > 1) std::swap(wants[0], wants[f.active ? 1 : 0]);  // the first one to be shown in front
         f.demo = demo;
-        f.since = f.altSeen = was ? t - kFlowDelay : t;
+        f.corner = corner;
+        f.front = GetForegroundWindow();
+        f.since = f.altSeen = was || corner ? t - kFlowDelay : t;
         if (f.active) f.step(step);
         else if (step < 0) f.step(-1);
         f.pictures = std::make_shared<Pictures>();
-        aside([job = f.pictures, wants, unit = f.unit, dev = gfx.dev, ctx = gfx.ctx, engine = GetCurrentThreadId()] {
+        aside([job = f.pictures, wants, dev = gfx.dev, ctx = gfx.ctx, engine = GetCurrentThreadId()] {
             RoInitialize(RO_INIT_MULTITHREADED);
-            makePictures(job, wants, unit, dev, ctx, engine);
+            makePictures(job, wants, dev, ctx, engine);
             RoUninitialize();
         });
         warmUntil_ = t + 500;
@@ -1908,6 +2036,7 @@ private:
         if (c.mips == s.version) return;
         gfx.ctx->GenerateMips(s.srv.Get());
         c.mips = s.version;
+        c.full = {width(s.rect), height(s.rect)};
     }
 
     void takePictures() {
@@ -1964,7 +2093,7 @@ private:
         Flow& f = *flow_;
         f.pictures->cancelled = true;
         if (f.frames) logf("switch done: %d frames, slowest %.1f ms", f.frames, f.worst);
-        gfx.clickable(f.screen, false);
+        for (auto& s : f.screens) gfx.clickable(s.rc, false);
         HWND h = f.land;
         bool hidden = h && !f.handover && !IsIconic(h) && GetPropW(h, kProp);
         flow_.reset();
@@ -1986,7 +2115,7 @@ private:
             int n = (int)((t - f.since) / beat);
             if (n > f.wheel) { f.wheel = n; if (n < 3) f.step(1); }
             if (n >= 3) leaveFlow(false);
-        } else if (!f.leaving) {
+        } else if (!f.leaving && !f.corner) {
             // In case the keyboard hook missed it, as it does on the lock screen.
             if (GetAsyncKeyState(VK_MENU) & 0x8000) f.altSeen = t;
             else if (t - f.altSeen > 80) { leaveFlow(true); return; }
@@ -2018,17 +2147,31 @@ private:
         return items.back();
     }
     static void flat(Renderer::Item& i, float l, float t, float r, float b) { i.quad = {{{l, t, 1}, {r, t, 1}, {l, b, 1}, {r, b, 1}}}; }
+    // The same, but on every monitor that it reaches with its shadow, which is `more` pixels wide.
+    static void across(Renderer::Item& i, float l, float t, float r, float b, float more) {
+        flat(i, l, t, r, b);
+        i.win = {(LONG)std::floor(l - more), (LONG)std::floor(t - more), (LONG)std::ceil(r + more), (LONG)std::ceil(b + more)};
+    }
 
-    // Finds each window its place in the grid: in reading order by last use, in as many rows as lets them be largest.
     void arrange(Flow& f) {
-        const int n = f.count();
-        const float gap = f.tune.k[1] * f.unit, name = 58 * f.unit;
-        const float roomW = width(f.screen) * f.tune.k[0], roomH = height(f.screen) * f.tune.k[0];
+        for (int s = 0; s < (int)f.screens.size(); ++s) arrange(f, s);
+    }
+
+    // Finds the windows of one monitor their places in its grid: in reading order by last use, in as many rows as lets
+    // them be largest.
+    void arrange(Flow& f, int on) {
+        std::vector<Flow::Card*> cards;
+        for (auto& c : f.cards)
+            if (c.screen == on) cards.push_back(&c);
+        if (cards.empty()) return;
+        const int n = (int)cards.size();
+        const RECT& screen = f.screens[on].rc;
+        const float unit = f.screens[on].unit, gap = f.tune.k[1] * unit, name = 58 * unit;
+        const float roomW = width(screen) * f.tune.k[0], roomH = height(screen) * f.tune.k[0];
         std::vector<Flow::Box> size(n);
         float biggest = 1, total = 0;
         for (int i = 0; i < n; ++i) {
-            auto s = snaps_.find(f.cards[i].h);
-            SIZE z = s != snaps_.end() && s->second.srv ? s->second.size : f.cards[i].blankSize;
+            SIZE z = cards[i]->full;
             size[i].w = (float)std::max<LONG>(1, z.cx);
             size[i].h = (float)std::max<LONG>(1, z.cy);
             biggest = std::max(biggest, size[i].w * size[i].h);
@@ -2059,26 +2202,26 @@ private:
             if (scale <= best) continue;
             best = scale;
             tall = h;
-            for (int i = 0; i < n; ++i) f.cards[i].row = row[i];
+            for (int i = 0; i < n; ++i) cards[i]->row = row[i];
         }
         float y = 0;
         for (int i = 0; i < n; ++i) {
             float s = std::min(1.f, size[i].x * best);  // never larger than life
-            f.cards[i].to.w = size[i].w * s;
-            f.cards[i].to.h = size[i].h * s;
+            cards[i]->to.w = size[i].w * s;
+            cards[i]->to.h = size[i].h * s;
         }
         for (float& h : tall) h = 0;
-        for (auto& c : f.cards) tall[c.row] = std::max(tall[c.row], c.to.h);
+        for (auto* c : cards) tall[c->row] = std::max(tall[c->row], c->to.h);
         for (float h : tall) y += h + name;
-        y = (f.screen.top + f.screen.bottom - y - (tall.size() - 1) * gap) / 2;
+        y = (screen.top + screen.bottom - y - (tall.size() - 1) * gap) / 2;
         for (int i = 0, r = 0; i < n; ++r) {
             int end = i;
             float x = -gap;
-            for (; end < n && f.cards[end].row == r; ++end) x += f.cards[end].to.w + gap;
-            x = (f.screen.left + f.screen.right - x) / 2;
+            for (; end < n && cards[end]->row == r; ++end) x += cards[end]->to.w + gap;
+            x = (screen.left + screen.right - x) / 2;
             y += tall[r];
             for (; i < end; ++i) {
-                Flow::Box& to = f.cards[i].to;
+                Flow::Box& to = cards[i]->to;
                 to.x = x + to.w / 2;
                 to.y = y - to.h / 2;  // standing on one line, with the names below it
                 x += to.w + gap;
@@ -2116,6 +2259,7 @@ private:
             bool image = s != snaps_.end() && s->second.srv;
             if (!image && !c.blank) return;
             SIZE size = image ? s->second.size : c.blankSize;
+            const float unit = f.screens[c.screen].unit;
             bool lands = f.leaving && i == f.chosen;
             float seen = lands || (!i && f.active && !f.leaving) ? 1 : f.leaving ? e : std::min(1.f, c.here ? 3 * e : e);
             Flow::Box b = c.now;
@@ -2132,25 +2276,26 @@ private:
             float l = b.x - b.w / 2, top = b.y - b.h / 2, r = l + b.w, bottom = top + b.h;
             auto& card = sheet(items, f, image ? s->second.srv.Get() : c.blank.Get(), 0, size, seen * rest);
             card.k[1] = 1 - 0.25f * (1 - c.lit) * e;
-            card.k[3] = 8 * f.unit * size.cx / std::max(1.f, b.w) * (IsZoomed(c.h) ? e : 1);
+            card.k[3] = 8 * unit * size.cx / std::max(1.f, b.w) * (IsZoomed(c.h) ? e : 1);
             card.shadow = e;
-            flat(card, l, top, r, bottom);
+            across(card, l, top, r, bottom, 60 * unit);
             f.drawn.push_back({i, {{{(LONG)l, (LONG)top}, {(LONG)r, (LONG)top}, {(LONG)r, (LONG)bottom}, {(LONG)l, (LONG)bottom}}}});
             if (!c.name) return;
             auto& n = sheet(items, f, c.name.Get(), 3, c.nameSize, seen * e * e * e * e * (0.65f + 0.35f * c.lit));
-            float x = std::round(b.x - c.nameSize.cx / 2.f), y = std::round(bottom + 9 * f.unit);
-            flat(n, x, y, x + c.nameSize.cx, y + c.nameSize.cy);
+            float x = std::round(b.x - c.nameSize.cx / 2.f), y = std::round(bottom + 9 * unit);
+            across(n, x, y, x + c.nameSize.cx, y + c.nameSize.cy, 0);
         };
         // On the way, windows used more recently pass in front of the others.
         for (int i = f.count() - 1; i >= 0; --i)
             if (!f.leaving || i != f.chosen) draw(i);
-        float out = 6 * f.unit, w = f.mark.w + 2 * out, h = f.mark.h + 2 * out;
+        const float unit = f.screens[f.cards[f.selected()].screen].unit;
+        float out = 6 * unit, w = f.mark.w + 2 * out, h = f.mark.h + 2 * out;
         auto& mark = sheet(items, f, nullptr, 4, {(LONG)w, (LONG)h}, e * e * e);
         mark.k[1] = f.tune.k[2];
         std::copy(f.tune.tint, f.tune.tint + 2, mark.tint);
-        mark.k[2] = 3 * f.unit;
-        mark.k[3] = 8 * f.unit + out;
-        flat(mark, f.mark.x - w / 2, f.mark.y - h / 2, f.mark.x + w / 2, f.mark.y + h / 2);
+        mark.k[2] = 3 * unit;
+        mark.k[3] = 8 * unit + out;
+        across(mark, f.mark.x - w / 2, f.mark.y - h / 2, f.mark.x + w / 2, f.mark.y + h / 2, 60 * unit);
         if (f.leaving && f.chosen >= 0) draw(f.chosen);
     }
 
@@ -2161,7 +2306,8 @@ private:
         if (!f.begun) {
             f.begun = t;
             raiseSoon_ = true;
-            if (!f.demo) gfx.clickable(f.screen, true);
+            for (auto& s : f.screens)
+                if (!f.demo) gfx.clickable(s.rc, true);
         }
         if (++f.frames > 2 && dt < 100) f.worst = std::max(f.worst, dt);
         dt = std::min(dt, 50.0);
@@ -2201,9 +2347,11 @@ private:
         auto add = [&](ID3D11ShaderResourceView* srv, float kind, SIZE size, float opacity) -> Renderer::Item& {
             return sheet(items, f, srv, kind, size, opacity);
         };
-        auto& dark = add(nullptr, 2, {1, 1}, e);
-        dark.k[1] = f.tune.k[3];
-        flat(dark, eyeX - W / 2, eyeY - H / 2, eyeX + W / 2, eyeY + H / 2);
+        for (auto& s : f.screens) {
+            auto& dark = add(nullptr, 2, {1, 1}, e);
+            dark.k[1] = f.tune.k[3];
+            across(dark, (float)s.rc.left, (float)s.rc.top, (float)s.rc.right, (float)s.rc.bottom, 0);
+        }
         if (f.grid) {
             gridFrame(f, items, dt, e, rest);
             return;
@@ -2867,6 +3015,10 @@ private:
     std::map<HWND, double> hidden_;                  // hidden a moment ago
     std::optional<Flow> flow_;
     std::vector<HWND> recent_;  // the windows, by when they were last used
+    int corner_ = -1;           // the corner that the pointer is in, since when, and where it was when that had an effect
+    double cornerSince_ = 0;
+    bool cornerDone_ = false;
+    POINT cornerPoint_ = {};
     HWINEVENTHOOK createHook_ = nullptr;
     double deskRetry_ = 0;
     HWND drag_ = nullptr;      // window being moved or resized by the user

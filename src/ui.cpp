@@ -26,7 +26,8 @@ const UINT WM_TRAY = WM_APP + 1;
 const wchar_t kPickerClass[] = L"GeniePrototype.Picker";
 // Controls that come in sets have one number each per category, or per slider.
 enum { ID_STARTUP = 100, ID_RESET_ALL, ID_LABEL, ID_CHOICE, ID_TRY, ID_HINT, ID_NOTE, ID_RESET, ID_MENU_SETTINGS, ID_MENU_QUIT,
-       ID_TAB = 120, ID_NAME = 150, ID_SLIDER = 160, ID_VALUE = 170, ID_SWATCH = 180, ID_CODE };
+       ID_TAB = 120, ID_NAME = 150, ID_SLIDER = 160, ID_VALUE = 170, ID_SWATCH = 180, ID_CODE,
+       ID_CORNER = 190, ID_CORNER_NAME = 200, ID_CORNERS = 210 };
 enum { TIMER_TRY = 1, TIMER_BACK };
 
 HINSTANCE g_inst;
@@ -73,6 +74,14 @@ std::wstring section(int c, int e) { return std::wstring(g_effects[c].key) + L".
 void saveChoices() {
     for (int c = 0; c < CATEGORIES; ++c)
         WritePrivateProfileStringW(L"Genie", g_effects[c].key, chosen(c).key, iniPath().c_str());
+}
+
+const wchar_t* const kCornerKeys[] = {L"TopLeft", L"TopRight", L"BottomLeft", L"BottomRight"};
+const wchar_t* const kCornerNames[] = {L"Top left", L"Top right", L"Bottom left", L"Bottom right"};
+
+void saveCorners() {
+    for (int i = 0; i < 4; ++i)
+        WritePrivateProfileStringW(L"Corners", kCornerKeys[i], g_corner[i] ? g_cornerChoices[g_corner[i]].key : nullptr, iniPath().c_str());
 }
 
 const wchar_t* const kTintKeys[] = {L"ColourSaturation", L"ColourBrightness"};
@@ -144,10 +153,12 @@ void applyTheme(HWND h) {
     DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
     auto button = [&](int id) { SetWindowTheme(GetDlgItem(h, id), dark ? L"DarkMode_Explorer" : L"Explorer", nullptr); };
     for (int id : {ID_TRY, ID_RESET, ID_RESET_ALL}) button(id);
-    HWND box = GetDlgItem(h, ID_CHOICE);
-    SetWindowTheme(box, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
-    COMBOBOXINFO ci = {sizeof ci};
-    if (GetComboBoxInfo(box, &ci)) SetWindowTheme(ci.hwndList, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    for (int id : {(int)ID_CHOICE, ID_CORNER + 0, ID_CORNER + 1, ID_CORNER + 2, ID_CORNER + 3}) {
+        HWND box = GetDlgItem(h, id);
+        SetWindowTheme(box, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
+        COMBOBOXINFO ci = {sizeof ci};
+        if (GetComboBoxInfo(box, &ci)) SetWindowTheme(ci.hwndList, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    }
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -179,7 +190,7 @@ void placeSwatch(HWND h) {
     ShowWindow(s, i >= 0 ? SW_SHOW : SW_HIDE);
 }
 
-const int kWidth = 692, kHeight = 446, kLine = 390;  // client area, in 96 dpi units
+const int kWidth = 692, kHeight = 526, kLine = 390, kLine2 = 470;  // client area, in 96 dpi units
 
 void layout(HWND h) {
     if (g_font) DeleteObject(g_font);
@@ -205,8 +216,13 @@ void layout(HWND h) {
     }
     placeSwatch(h);
     place(ID_RESET, 544, 344, 128, 30);
-    place(ID_STARTUP, 20, 404, 320, 28);
-    place(ID_RESET_ALL, 544, 403, 128, 30);
+    place(ID_CORNERS, 20, 424, 134, 28);
+    for (int i = 0; i < 4; ++i) {
+        place(ID_CORNER_NAME + i, 158 + 130 * i, 400, 124, 22);
+        place(ID_CORNER + i, 158 + 130 * i, 424, 124, 200);
+    }
+    place(ID_STARTUP, 20, 484, 320, 28);
+    place(ID_RESET_ALL, 544, 483, 128, 30);
     setIcons(h);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -991,6 +1007,13 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             SetWindowSubclass(add(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, ID_SWATCH), swatchProc, 0, 0);
             add(L"BUTTON", L"&Reset this effect", WS_TABSTOP, ID_RESET);
+            add(L"STATIC", L"Hot corners", SS_CENTERIMAGE, ID_CORNERS);
+            for (int i = 0; i < 4; ++i) {
+                add(L"STATIC", kCornerNames[i], SS_CENTERIMAGE, ID_CORNER_NAME + i);
+                HWND box = add(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_CORNER + i);
+                for (auto& c : g_cornerChoices) SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)c.name);
+                SendMessageW(box, CB_SETCURSEL, g_corner[i], 0);
+            }
             add(L"BUTTON", L"&Start Genie when I sign in", WS_TABSTOP | BS_AUTOCHECKBOX, ID_STARTUP);
             CheckDlgButton(h, ID_STARTUP, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED);
             add(L"BUTTON", L"Reset &all effects", WS_TABSTOP, ID_RESET_ALL);
@@ -1042,6 +1065,10 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 SetTimer(h, TIMER_TRY, 120, nullptr);
             } else if (int c = LOWORD(w) - ID_TAB; c >= 0 && c < CATEGORIES) {
                 if (c != g_tuned) showCategory(h, c);
+            } else if (int i = LOWORD(w) - ID_CORNER; i >= 0 && i < 4) {
+                if (HIWORD(w) != CBN_SELCHANGE) return 0;
+                g_corner[i] = std::max(0, (int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0));
+                saveCorners();
             } else if (LOWORD(w) == ID_SWATCH) {
                 openPicker(h);
             } else if (LOWORD(w) == ID_STARTUP) {
@@ -1095,7 +1122,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_CTLCOLORBTN:
         case WM_CTLCOLORLISTBOX: {
             int id = GetDlgCtrlID((HWND)l);
-            SetTextColor((HDC)w, id == ID_NOTE || id == ID_HINT || !IsWindowEnabled((HWND)l) ? g_colors.dim : g_colors.text);
+            SetTextColor((HDC)w, id == ID_NOTE || id == ID_HINT || (id >= ID_CORNER_NAME && id < ID_CORNER_NAME + 4) || !IsWindowEnabled((HWND)l) ? g_colors.dim : g_colors.text);
             SetBkColor((HDC)w, g_colors.back);
             return (LRESULT)g_back;
         }
@@ -1104,8 +1131,10 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             GetClientRect(h, &r);
             FillRect((HDC)w, &r, g_back);
             HBRUSH line = CreateSolidBrush(g_colors.line);
-            RECT s = {px(h, 20), px(h, kLine), r.right - px(h, 20), px(h, kLine) + 1};
-            FillRect((HDC)w, &s, line);
+            for (int y : {kLine, kLine2}) {
+                RECT s = {px(h, 20), px(h, y), r.right - px(h, 20), px(h, y) + 1};
+                FillRect((HDC)w, &s, line);
+            }
             DeleteObject(line);
             return 1;
         }
@@ -1311,6 +1340,13 @@ void loadSettings() {
             for (size_t e = 0; e < effects.size(); ++e) saveEffect(c, (int)e);
             WritePrivateProfileStringW(L"Genie", oldKeys[c], nullptr, ini.c_str());
         }
+    }
+    for (int i = 0; i < 4; ++i) {
+        wchar_t name[64];
+        GetPrivateProfileStringW(L"Corners", kCornerKeys[i], L"", name, 64, ini.c_str());
+        g_corner[i] = CORNER_NOTHING;
+        for (int c = 0; c < CORNER_CHOICES; ++c)
+            if (!lstrcmpiW(name, g_cornerChoices[c].key)) g_corner[i] = c;
     }
     if (oldMs) {
         saveChoices();

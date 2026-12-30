@@ -13,6 +13,7 @@ A prototype.
   Unshatter, Sand, Page Curl or Glitch. Off until you pick one.
 - **Dragging:** wobbly windows, in three strengths.
 - **Switching:** Alt+Tab as Cover Flow or Exposé. Off until you pick one.
+- **Hot corners:** push the mouse into a corner of the screen for Exposé or the desktop. Off until you pick one.
 
 Every effect has its own settings. Minimizing, closing and opening can also be set to Random, a different effect each
 time; a minimized window then comes back with the effect it was minimized with.
@@ -49,12 +50,17 @@ the effect on the settings window itself. "Reset this effect" puts one effect ba
 everything.
 
 With Cover Flow or Exposé, hold Alt and press Tab to go through your windows, or Shift+Tab to go back. The arrow keys and
-the mouse wheel do the same. In Exposé, the up and down arrows go from row to row, and pointing at a window selects it. Let go of Alt, press Enter or click a window to switch to it. Esc, or a click beside the windows, leaves
+the mouse wheel do the same. Exposé shows the windows of every monitor on that monitor; the arrow keys go to the window that lies that way, also
+from one monitor to the next, and pointing at a window selects it. Let go of Alt, press Enter or click a window to switch to it. Esc, or a click beside the windows, leaves
 everything as it was. A quick Alt+Tab switches at once, without showing anything.
+
+Hot corners, at the bottom of the settings window, work whichever Alt+Tab you use. Hold the mouse in the corner for a moment. Exposé
+then stays up without any key: click a window, or use the arrow keys and Enter. The corner again, Esc, or a click beside the windows
+closes it. Show desktop brings the windows back the second time. Pressing a mouse button in the corner does what it always did.
 
 Everything is saved in `genie.ini`, next to `genie.exe` (or, if that folder is protected, in
 `%APPDATA%\Genie`): the chosen effects under `[Genie]`, and what you changed under
-one heading per effect, such as `[Closing.Burn]`. Settings from older versions are carried over.
+one heading per effect, such as `[Closing.Burn]`, and the hot corners under `[Corners]`. Settings from older versions are carried over.
 
 "Start Genie when I sign in" adds this copy of `genie.exe` to your Windows startup list (the per-user `Run` key). It
 can also be switched off in Task Manager under Startup apps. If you move the folder, tick it again.
@@ -107,7 +113,7 @@ real window is made all but transparent (1/255, so that it can still be clicked)
 follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window
 fades back in underneath while the drawn shadow fades out, so that there are never two shadows at once.
 
-**Switching:** while Cover Flow or Exposé is chosen, a keyboard hook catches Alt+Tab. It sees every key press, as such hooks do, but only acts
+**Switching:** while Cover Flow or Exposé is chosen, or a hot corner has opened Exposé, a keyboard hook catches Alt+Tab. It sees every key press, as such hooks do, but only acts
 on Alt+Tab and the keys used with it, and keeps or logs none of them. The windows are drawn from their last images. Each is then
 captured once more in the background, and the active one stays live. A window that cannot be captured, or has been minimized since
 before Genie started, is shown as a card with its icon.
@@ -150,7 +156,8 @@ Two things are changed while Genie runs, and both are undone when it quits:
 - Programs running as administrator minimize with the effect but restore without it.
 - Fullscreen games and windows that block screen capture are skipped.
 - While a fullscreen program or one running as administrator is active, Alt+Tab is Windows' own. So is Ctrl+Alt+Tab.
-- Cover Flow and Exposé show only the windows of the current virtual desktop, all of them on one monitor.
+- Cover Flow and Exposé show only the windows of the current virtual desktop. Cover Flow shows all of them on one monitor.
+- With several monitors, only the outer corners of the desktop are hot corners, and none are while a fullscreen program is active.
 - Taskbars on the left or right edge are not handled.
 
 ## License
