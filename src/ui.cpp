@@ -139,7 +139,8 @@ float fromSlider(const Param& p, int pos) {
 }
 
 std::wstring valueText(const Param& p, float v) {
-    static const wchar_t* format[] = {L"%.2f s", L"%.0f%%", L"%.0f px", L"%.0f", L"%.1f", L"%.1f", L"%.0f\u00b0", L"%.0f\u00b0"};
+    static const wchar_t* format[] = {L"%.2f s", L"%.0f%%", L"%.0f px", L"%.0f", L"%.1f", L"%.1f", L"%.0f\u00b0", L"%.0f\u00b0", L"%.0f%%"};
+    if (p.unit == AS_PERCENT_OR_OFF && v == 0) return L"Off";
     wchar_t t[32];
     swprintf(t, 32, format[p.unit], v == 0 ? 0.0 : (double)v);
     return t;
@@ -198,15 +199,16 @@ int hueRow() {
     return -1;
 }
 
+const int kWidth = 692, kHeight = 526, kLine = 390, kLine2 = 470;  // client area, in 96 dpi units
+const int kFirstRow = 136, kRow = 34;  // of the sliders
+
 // The colour itself is a button at the end of its slider, and comes right after it for the Tab key.
 void placeSwatch(HWND h) {
     int i = hueRow();
     HWND s = GetDlgItem(h, ID_SWATCH);
-    if (i >= 0) SetWindowPos(s, GetDlgItem(h, ID_SLIDER + i), px(h, 612), px(h, 136 + 40 * i + 4), px(h, 60), px(h, 28), SWP_NOACTIVATE);
+    if (i >= 0) SetWindowPos(s, GetDlgItem(h, ID_SLIDER + i), px(h, 612), px(h, kFirstRow + kRow * i + 3), px(h, 60), px(h, 28), SWP_NOACTIVATE);
     ShowWindow(s, i >= 0 ? SW_SHOW : SW_HIDE);
 }
-
-const int kWidth = 692, kHeight = 526, kLine = 390, kLine2 = 470;  // client area, in 96 dpi units
 
 void layout(HWND h) {
     if (g_font) DeleteObject(g_font);
@@ -225,10 +227,10 @@ void layout(HWND h) {
     place(ID_HINT, 568, 92, 104, 28);
     place(ID_NOTE, 20, 142, 652, 80);
     for (int i = 0; i < kMaxParams; ++i) {
-        int y = 136 + 40 * i;
-        place(ID_NAME + i, 20, y, 134, 36);
-        place(ID_SLIDER + i, 158, y, 442, 36);
-        place(ID_VALUE + i, 606, y, 66, 36);
+        int y = kFirstRow + kRow * i;
+        place(ID_NAME + i, 20, y, 134, kRow);
+        place(ID_SLIDER + i, 158, y, 442, kRow);
+        place(ID_VALUE + i, 606, y, 66, kRow);
     }
     placeSwatch(h);
     place(ID_RESET, 544, 344, 128, 30);

@@ -11,7 +11,8 @@ A prototype. Inspired by Compiz, but not affiliated with it. Wompiz was called G
   Helix, Code Rain, Black Hole, Shatter, Sand, Page Curl or Glitch.
 - **Opening:** Zoom, Glide In, Unfold, Unroll, Blinds, Assemble, Burn In, Beam Down, TV On, Code Rain, Black Hole,
   Unshatter, Sand, Page Curl or Glitch. Off until you pick one.
-- **Dragging:** wobbly windows, in three strengths.
+- **Dragging:** wobbly windows, in three strengths. Let go of one while it moves fast, and it can glide on and bounce off the edges. Throwing is
+  off until you turn it up.
 - **Switching:** Alt+Tab as Cover Flow or Exposé. Off until you pick one.
 - **Hot corners:** push the mouse into a corner of the screen for Exposé or the desktop. Off until you pick one.
 
@@ -53,6 +54,11 @@ With Cover Flow or Exposé, hold Alt and press Tab to go through your windows, o
 the mouse wheel do the same. Exposé shows the windows of every monitor on that monitor; the arrow keys go to the window that lies that way, also
 from one monitor to the next, and pointing at a window selects it. Let go of Alt, press Enter or click a window to switch to it. Esc, or a click beside the windows, leaves
 everything as it was. A quick Alt+Tab switches at once, without showing anything.
+
+To throw windows, turn up "Throw distance" in the Dragging tab. It is part of the wobble, and each strength has its own. Then flick a window by its
+title bar and let go. It glides on, also to the next monitor, and stops above the taskbar and inside the outer edges of the desktop. "Bounce at
+edges" says how hard it bounces off them; at 0% it stays there. Click the window to catch it. A window that you let go slowly stays where it is, and
+so does one let go with Shift held. With the pointer at the edge of a screen, Windows snaps it as usual.
 
 Hot corners, at the bottom of the settings window, work whichever Alt+Tab you use. Hold the mouse in the corner for a moment. Exposé
 then stays up without any key: click a window, or use the arrow keys and Enter. The corner again, Esc, or a click beside the windows
@@ -116,6 +122,9 @@ real window is made all but transparent (1/255, so that it can still be clicked)
 follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window
 fades back in underneath while the drawn shadow fades out, so that there are never two shadows at once.
 
+A thrown window keeps the speed it had over the last 50 milliseconds. The image flies ahead and the real window follows, one move at a time, so that
+a slow program does not fall behind. While the Windows key is down the real window waits, as it may be about to be snapped.
+
 **Switching:** while Cover Flow or Exposé is chosen, or a hot corner has opened Exposé, a keyboard hook catches Alt+Tab. It sees every key press, as such hooks do, but only acts
 on Alt+Tab and the keys used with it, and keeps or logs none of them. The windows are drawn from their last images. Each is then
 captured once more in the background, and the active one stays live. A window that cannot be captured, or has been minimized since
@@ -144,6 +153,7 @@ Two things are changed while Wompiz runs, and both are undone when it quits:
 
 - A program that maximizes itself, without a click or shortcut, does so without animation.
 - The image is a still, so video pauses during an animation, and for as long as a window is being dragged.
+- A thrown window does not cross to a monitor with another scale, as it would change size on the way. It bounces off instead.
 - Only the title bar drag that Windows itself provides wobbles. Dialogs, windows being resized, and programs running as
   administrator do not.
 - A program closed by other means than its close button (Alt+F4, its menu) may blink for a moment before the effect.

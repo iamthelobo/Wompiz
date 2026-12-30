@@ -8,7 +8,7 @@ enum Mode { MODE_NONE = -1, MODE_GENIE, MODE_LAMP, MODE_ZOOM, MODE_SPIN, MODE_WO
             MODE_FLIP, MODE_SWIRL, MODE_DREAM, MODE_BEAM, MODE_DOMINO, MODE_GLIDE, MODE_ROLL, MODE_PLANE, MODE_BOUNCE, MODE_RIBBONS, MODE_TV, MODE_MELT, MODE_PIXELATE, MODE_BLINDS, MODE_SHRED,
             MODE_HELIX, MODE_RAIN, MODE_HOLE, MODE_SHATTER, MODE_SAND, MODE_PEEL, MODE_GLITCH, MODE_COVER, MODE_EXPOSE, MODE_RANDOM };
 
-enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES, AS_HUE };
+enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES, AS_HUE, AS_PERCENT_OR_OFF };
 
 struct Param {
     const wchar_t *key, *label;
@@ -20,12 +20,12 @@ struct Param {
 struct Effect {
     const wchar_t *key, *name;
     Mode mode;
-    std::vector<Param> params;  // the length, if it has one, comes first; the shader gets the rest as k.xyzw
+    std::vector<Param> params;  // the length, if it has one, comes first; the shader gets the next four as k.xyzw
     const wchar_t* note = L"";  // shown when there is nothing to tune
 };
 
 enum { MINIMIZING, CLOSING, OPENING, DRAGGING, SWITCHING, CATEGORIES };
-inline constexpr int kMaxParams = 5, kMaxEffects = 24;
+inline constexpr int kMaxParams = 6, kMaxEffects = 24;
 
 struct Category {
     const wchar_t *key, *label;
@@ -40,7 +40,9 @@ inline std::vector<Param> springs(float stiffness, float friction) {
     return {{L"Stiffness", L"Stiffness", 0.5f, 20, stiffness, 0.1f, AS_DECIMAL},
             {L"Friction", L"Friction", 0.3f, 12, friction, 0.1f, AS_DECIMAL},
             {L"SeeThrough", L"See-through", 0, 80, 0, 1, AS_PERCENT},
-            {L"Shadow", L"Shadow", 0, 200, 100, 1, AS_PERCENT}};
+            {L"Shadow", L"Shadow", 0, 200, 100, 1, AS_PERCENT},
+            {L"Throw", L"Throw distance", 0, 300, 0, 5, AS_PERCENT_OR_OFF},
+            {L"Bounce", L"Bounce at edges", 0, 90, 50, 1, AS_PERCENT}};
 }
 
 inline const Category g_effects[CATEGORIES] = {
@@ -268,7 +270,7 @@ inline bool enabled(int category) { return g_chosen[category] != 0; }
 struct Tuning {
     Mode mode = MODE_GENIE;
     double ms = 450;
-    float k[4] = {};
+    float k[kMaxParams] = {};
     float tint[2] = {1, 1};
 };
 
@@ -280,7 +282,7 @@ inline Tuning tuning(int category, int effect) {
     for (size_t i = 0; i < e.params.size(); ++i) {
         float v = g_value[category][effect][i];
         if (e.params[i].unit == AS_SECONDS) t.ms = v * 1000;
-        else t.k[k++] = e.params[i].unit == AS_PERCENT ? v / 100 : v;
+        else t.k[k++] = e.params[i].unit == AS_PERCENT || e.params[i].unit == AS_PERCENT_OR_OFF ? v / 100 : v;
         if (e.params[i].unit == AS_HUE)
             for (int n : {0, 1}) t.tint[n] = g_tint[category][effect][n];
     }

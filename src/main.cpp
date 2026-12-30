@@ -1143,6 +1143,97 @@ struct Veiled {
     std::shared_ptr<Hiding> hiding;
 };
 
+// A window that was let go while it moved fast glides on, slows down, and bounces off the edges of the desktop.
+struct Flight {
+    struct Screen { RECT rc, work; float scale; };
+    std::vector<Screen> screens;
+    float pos[2], size[2], v[2];  // left and top, and pixels per millisecond
+    float slide, bounce;          // how long the speed lasts, in ms; how much of it is left after a bounce
+    float unit;                   // pixels in 1/96 inch
+    RECT border = {};             // from its visible corner to its real one, and its real size
+    bool pulled[2] = {};          // being eased back onto the screen
+    double since = 0;
+
+    static float low(const RECT& r, int axis) { return (float)(axis ? r.top : r.left); }
+    static float high(const RECT& r, int axis) { return (float)(axis ? r.bottom : r.right); }
+    RECT at() const {
+        LONG x = std::lround(pos[0]), y = std::lround(pos[1]);
+        return {x, y, x + (LONG)size[0], y + (LONG)size[1]};
+    }
+    float overlap(const RECT& r, int axis) const { return std::min(pos[axis] + size[axis], high(r, axis)) - std::max(pos[axis], low(r, axis)); }
+
+    // How far it can go from one monitor, on to the next ones too. A taskbar in between is in the way, and so is another
+    // scale, as the window would change size there. `side`: -1 = left or up, 1 = right or down.
+    float reach(const Screen* s, int axis, int side) const {
+        int across = 1 - axis;
+        float from = std::max(pos[across], low(s->rc, across)), to = std::min(pos[across] + size[across], high(s->rc, across));
+        auto edge = [&](const RECT& r, int which) { return which > 0 ? high(r, axis) : low(r, axis); };
+        for (size_t n = 0; n < screens.size(); ++n) {  // at most once each
+            const Screen* next = nullptr;
+            for (auto& o : screens)
+                if (o.scale == s->scale && edge(o.rc, -side) == edge(s->rc, side) && edge(s->work, side) == edge(s->rc, side) &&
+                    edge(o.work, -side) == edge(o.rc, -side) && low(o.rc, across) <= from && high(o.rc, across) >= to) next = &o;
+            if (!next) break;
+            s = next;
+        }
+        return edge(s->work, side);
+    }
+
+    // Between which values its left (or top) edge can be. False if it does not fit.
+    bool room(int axis, float& lo, float& hi) const {
+        const Screen* most = &screens[0];
+        float best = 0;
+        lo = -1e9f, hi = 1e9f;
+        for (auto& s : screens) {
+            float w = overlap(s.rc, 0), h = overlap(s.rc, 1);
+            if (w <= 0 || h <= 0) continue;
+            if (w * h > best) best = w * h, most = &s;
+            lo = std::max(lo, reach(&s, axis, -1));
+            hi = std::min(hi, reach(&s, axis, 1));
+        }
+        if (!best || hi - lo < size[axis]) lo = low(most->work, axis), hi = high(most->work, axis);
+        hi -= size[axis];
+        return hi >= lo;
+    }
+
+    // False once it has come to rest.
+    bool step(double ms) {
+        bool outside = false;
+        int n = std::max(1, (int)std::ceil(std::min(ms, 50.0) / 4));
+        float t = (float)std::min(ms, 50.0) / n;
+        while (n--) {
+            float speed = std::hypot(v[0], v[1]);
+            float left = speed > 0 ? std::max(0.f, speed * std::exp(-t / slide) - 0.0004f * unit * t) / speed : 0;
+            outside = false;
+            for (int a : {0, 1}) {
+                float lo, hi;
+                v[a] *= left;
+                if (!room(a, lo, hi)) { v[a] = 0; continue; }
+                float edge = std::clamp(pos[a], lo, hi), off = pos[a] - edge;
+                if (std::abs(off) > 0.5f) {  // it was let go partly off the screen: ease it back, unless it comes by itself
+                    const float pull = 0.012f, least = 0.06f * unit, in = off > 0 ? -1 : 1;
+                    if (v[a] * in < 0.2f * unit) pulled[a] = true;
+                    if (pulled[a]) {
+                        v[a] -= (off * pull * pull + 2 * pull * v[a]) * t;
+                        if (std::abs(off) < 8 * unit && std::abs(v[a]) < least) v[a] = in * least;  // or the end would take forever
+                    }
+                    pos[a] += v[a] * t;
+                    if (pulled[a] && (pos[a] - edge) * in >= 0) pos[a] = edge, v[a] = 0;
+                    outside = true;
+                    continue;
+                }
+                pulled[a] = false;
+                pos[a] += v[a] * t;
+                edge = std::clamp(pos[a], lo, hi);
+                if (pos[a] == edge) continue;
+                pos[a] = edge;
+                v[a] = std::abs(v[a]) * bounce > 0.15f * unit ? -v[a] * bounce : 0;
+            }
+        }
+        return outside || std::hypot(v[0], v[1]) > 0.03f * unit;
+    }
+};
+
 // Sixteen weights in a 4 x 4 grid, joined by springs, with the one nearest the pointer pinned to the
 // window. The window's image is stretched over them as a smooth surface. This is Compiz's model, and
 // the middle strength uses its default stiffness, friction and mass.
@@ -1156,6 +1247,13 @@ struct Wobble {
     float stiff, friction, see, shade;  // see: how see-through it gets while dragged; shade: strength of its shadow
     float seen = 0;
     bool held = true;        // still being dragged
+    float slide = 0, bounce = 0;  // for when it is thrown; no slide = it stays where it is let go
+    struct Spot { double t; LONG x, y; };
+    std::vector<Spot> trail; // where it has been in the last moments
+    std::optional<Flight> flight;
+    double landed = 0;       // the flight is over, but the real window may still be on its way
+    RECT sent = {};          // where the real window was told to go, and when
+    double sentAt = 0;
     float real = 0;          // how much of it can be seen again, once the image has come to rest
     double last = 0, handover = 0, back = 0, leaving = 0, worst = 0;  // back: when it was all there again; leaving: when the image began to fade
     int frames = 0;
@@ -1175,6 +1273,25 @@ struct Wobble {
         }
         for (int a : {0, 1}) off[a] = x[pin][a] - home(pin, a);
         held = true;
+        trail.clear();
+        flight.reset();
+        landed = 0;
+    }
+    void track(double t) {
+        // Nothing is drawn while it is held still, so then it was there until just now.
+        if (!trail.empty() && t - trail.back().t > 30) trail.push_back({t - 10, trail.back().x, trail.back().y});
+        trail.push_back({t, at.left, at.top});
+        while (trail.size() > 2 && t - trail[1].t > 60) trail.erase(trail.begin());
+    }
+    // How fast it has been going, in pixels per millisecond.
+    void speed(double t, const RECT& now, float (&v)[2]) const {
+        v[0] = v[1] = 0;
+        const Spot* s = nullptr;
+        for (auto& e : trail)
+            if (!s || t - e.t >= 50) s = &e;
+        if (!s || t - s->t < 8) return;
+        v[0] = (float)((now.left - s->x) / (t - s->t));
+        v[1] = (float)((now.top - s->y) / (t - s->t));
     }
     // Largest distance from rest, or speed, of any weight.
     float unrest() const {
@@ -2728,9 +2845,11 @@ private:
         if (!enabled(DRAGGING) || rigid_.count(h) || find(h) || !eligible(h) || !visibleRect(h, dragRect_)) return;
         drag_ = h;
         dragSeen_ = nowMs();
-        if (wobble_ && wobble_->h == h && !wobble_->handover) {  // caught while still settling
+        dragFrom_ = dragRect_;
+        if (wobble_ && wobble_->h == h && !wobble_->handover) {  // caught while still settling, or in flight
             POINT p;
             GetCursorPos(&p);
+            if (width(dragRect_) == width(wobble_->at) && height(dragRect_) == height(wobble_->at)) wobble_->at = dragRect_;
             wobble_->grab(p);
             return;
         }
@@ -2746,7 +2865,77 @@ private:
 
     void dragEnded(HWND h) {
         if (drag_ == h) drag_ = nullptr;
-        if (wobble_ && wobble_->h == h) wobble_->held = false;
+        if (!wobble_ || wobble_->h != h || !wobble_->held) return;
+        wobble_->held = false;
+        throwIt(*wobble_);
+    }
+
+    // Lets go of a window. If it was moving fast, it flies on.
+    void throwIt(Wobble& w) {
+        RECT r, real;
+        POINT p;
+        MONITORINFO mi = {sizeof mi};
+        if (w.slide <= 0 || !visibleRect(w.h, r) || width(r) != width(w.at) || height(r) != height(w.at) || !GetWindowRect(w.h, &real)) return;
+        // Esc puts it back where it was. With Shift, programs such as FancyZones give it a place.
+        if (EqualRect(&r, &dragFrom_) || (GetAsyncKeyState(VK_ESCAPE) | GetAsyncKeyState(VK_SHIFT)) & 0x8000) return;
+        Flight f;
+        f.unit = GetDpiForWindow(w.h) / 96.f;
+        double t = nowMs();
+        w.speed(t, r, f.v);
+        float speed = std::hypot(f.v[0], f.v[1]), most = 8 * f.unit;
+        if (speed < 0.8f * f.unit) return;
+        if (speed > most)
+            for (auto& v : f.v) v *= most / speed;
+        // With the pointer at the edge of a monitor, Windows is about to snap it.
+        BOOL snaps = FALSE;
+        SystemParametersInfoW(SPI_GETWINARRANGING, 0, &snaps, 0);
+        if (snaps && GetCursorPos(&p) && GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi)) {
+            int near_ = (int)(8 * f.unit);
+            if (p.x < mi.rcMonitor.left + near_ || p.x >= mi.rcMonitor.right - near_ || p.y < mi.rcMonitor.top + near_) return;
+        }
+        for (auto& s : gfx.screens())
+            if (GetMonitorInfoW(MonitorFromRect(&s, MONITOR_DEFAULTTONEAREST), &mi)) f.screens.push_back({s, mi.rcWork, gfx.scaleAt(s)});
+        if (f.screens.empty()) return;
+        f.pos[0] = (float)r.left, f.pos[1] = (float)r.top;
+        f.size[0] = (float)width(r), f.size[1] = (float)height(r);
+        f.slide = w.slide;
+        f.bounce = w.bounce;
+        f.border = {real.left - r.left, real.top - r.top, width(real), height(real)};
+        f.since = t;
+        w.sent = r;
+        w.flight = f;
+        logf("throw %p at %.1f, %.1f px/ms", (void*)w.h, f.v[0], f.v[1]);
+    }
+
+    // Moves the image of a thrown window on, and has the real one follow it. False once both are there.
+    bool fly(Wobble& w, const RECT& real, double t, double dt) {
+        Flight& f = *w.flight;
+        if (!w.landed) {
+            // A press on the window catches it.
+            POINT p;
+            bool caught = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000 && GetCursorPos(&p) &&
+                          GetAncestor(WindowFromPoint(p), GA_ROOT) == w.h;
+            if (caught || !f.step(dt) || t - f.since > 8000) w.landed = t;
+        }
+        w.at = f.at();
+        // Not again until it has done what it was told, so that a slow program does not fall further and further behind.
+        // With the Windows key down it may be about to be snapped, and a move that comes after that would push it away again.
+        if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) {
+            if (w.landed) w.landed = t;
+            return true;
+        }
+        // The same if it has just been snapped, which `real` may not show yet.
+        RECT now;
+        bool same = GetWindowRect(w.h, &now) && width(now) == f.border.right && height(now) == f.border.bottom;
+        if (same && !EqualRect(&w.sent, &w.at) && (EqualRect(&real, &w.sent) || t - w.sentAt > 50)) {
+            w.sent = w.at;
+            w.sentAt = t;
+            SetWindowPos(w.h, nullptr, w.at.left + f.border.left, w.at.top + f.border.top, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+        if (!w.landed || (!EqualRect(&real, &w.at) && t - w.landed < 300)) return true;
+        logf("landed at %ld, %ld after %.0f ms", real.left, real.top, t - f.since);
+        return false;
     }
 
     // Starts the wobble once the window has really moved, without changing size: until then it may be a plain
@@ -2782,6 +2971,8 @@ private:
         w.friction = tune.k[1];
         w.see = tune.k[2];
         w.shade = tune.k[3];
+        w.slide = 350 * tune.k[4];
+        w.bounce = tune.k[5];
         w.rest();
         w.grab(p);
         gfx.ctx->GenerateMips(w.srv.Get());
@@ -2808,7 +2999,9 @@ private:
         double dt = w.last ? t - w.last : 0;
         w.last = t;
         if (w.frames > 1 && dt < 200) w.worst = std::max(w.worst, dt);  // longer means it was held still
-        w.at = r;
+        if (w.flight && !fly(w, r, t, dt)) w.flight.reset();
+        if (!w.flight) w.at = r;
+        if (w.held) w.track(t);
         if (w.handover) {
             // The shadow of the real window comes back with it, and two of them would be darker than one. So let one
             // fade in while the other fades out. The image stays, as the window needs a moment to repaint.
@@ -2832,7 +3025,7 @@ private:
             w.step(dt);
             float to = w.held ? w.see : 0, by = (float)std::min(dt, 50.0) / 200;
             w.seen = w.seen < to ? std::min(to, w.seen + by) : std::max(to, w.seen - by);
-            if (!w.held && !w.seen && w.unrest() < 0.4f) {
+            if (!w.held && !w.flight && !w.seen && w.unrest() < 0.4f) {
                 w.rest();
                 w.handover = t;
                 g_wobbling = nullptr;
@@ -3022,7 +3215,7 @@ private:
     HWINEVENTHOOK createHook_ = nullptr;
     double deskRetry_ = 0;
     HWND drag_ = nullptr;      // window being moved or resized by the user
-    RECT dragRect_ = {};
+    RECT dragRect_ = {}, dragFrom_ = {};  // where it is, and where it was to begin with
     double dragSeen_ = 0;
     unsigned dragVersion_ = 0;  // its image is too old to use while it has this version
     std::set<HWND> rigid_;     // windows that do not allow being hidden
