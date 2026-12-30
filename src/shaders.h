@@ -6,7 +6,7 @@ struct Constants {
     unsigned mode;
     float time, seed, unit;
     unsigned grid[2];
-    float shadow, pad;
+    float shadow, turned;
     float k[4];
     float tint[4];
     float node[16][4];
@@ -25,7 +25,7 @@ cbuffer C : register(b0) {
     float unit;       // display scale: 1 at 100%
     uint2 grid;       // columns, rows
     float shadow;     // strength of the drawn window shadow (wobble)
-    float pad;
+    float turned;     // paper plane: 0 = nose towards the taskbar, 1 = away from it, in between while it turns around
     float4 k;         // this effect's own settings, in the order of effects.h
     float4 tint;      // saturation and brightness of its colour, compared to its own
     float4 node[16];  // wobble: 4 x 4 control points; cover: the four corners, as x * w, y * w, w
@@ -271,10 +271,13 @@ V vs(uint id : SV_VertexID) {
         uv = float2(lerp(-m.x, 1 + m.x, g.x), lerp(-m.y, 1, g.y));
         p.xy = win.xy + uv * size;
     } else if (mode == PLANE) {
-        // The sheet is folded into a paper plane, nose towards the taskbar, which then flies off to the button.
-        if (down) g.y = 1 - g.y;   // so that what is folded back is always drawn first
+        // The sheet is folded into a paper plane, nose towards the taskbar, which then flies off to the button. On its
+        // way back the nose is at the other end of the sheet, so that it flies nose first and still unfolds upright.
+        // Folded up, both look alike, so the ends can be swapped halfway through a turn.
+        bool low = down != (turned > 0.5);   // the nose is at the bottom of the sheet
+        if (low) g.y = 1 - g.y;   // so that what is folded back is always drawn first
         uv = g;
-        float3 v = float3((g.x - 0.5) * size.x, (down ? 1 - g.y : g.y) * size.y, 0);
+        float3 v = float3((g.x - 0.5) * size.x, (low ? 1 - g.y : g.y) * size.y, 0);
         float f = saturate(progress / k.x), t = saturate((progress - k.x) / (1 - k.x));
         v = crease(v, PI / 4, smoothstep(0, 0.6, f));
         v = crease(v, PI / 8, smoothstep(0.4, 1, f));
@@ -286,10 +289,13 @@ V vs(uint id : SV_VertexID) {
         float2 at = lerp(lerp(mid, bow, s), lerp(bow, aim, s), s);
         float2 dir = normalize(lerp(bow - mid, aim - bow, s) + float2(0, 0.01));
         dir = normalize(lerp(float2(0, down ? 1 : -1), dir, smoothstep(0, 0.35, t)) + float2(0.001, 0));
+        float sn, cs;
+        sincos(PI * smoothstep(0, 1, turned), sn, cs);
+        dir = float2(dir.x * cs - dir.y * sn, dir.x * sn + dir.y * cs);
         float big = lerp(1, k.z, smoothstep(0.2, 1, f)) * lerp(1, min(1, 1.5 * min(to.x, to.y) / (size.y * k.z)), s);
         float2 q = float2(v.x, v.y - size.y * 0.5) * big;
         p.xy = at - dir * q.y + float2(-dir.y, dir.x) * q.x;
-        if (down) p.xy = at - dir * q.y + float2(dir.y, -dir.x) * q.x;
+        if (low) p.xy = at - dir * q.y + float2(dir.y, -dir.x) * q.x;
         p.z = v.z * big;
         eye = at;
         alpha = 1 - smoothstep(0.88, 1, t);

@@ -539,6 +539,7 @@ public:
         Mode mode = MODE_GENIE;
         double time = 0;
         float seed = 0, opacity = 1, shadow = 1;
+        float turned = 0;                   // paper plane: 1 = flying away from the taskbar
         float k[4] = {};                    // the effect's own settings
         float tint[2] = {1, 1};
         const float (*nodes)[2] = nullptr;  // wobble: 4 x 4 control points, in screen pixels
@@ -821,6 +822,7 @@ private:
         c.seed = i.seed;
         c.unit = GetDpiForWindow(s.hwnd) / 96.f;
         c.shadow = i.shadow;
+        c.turned = i.turned;
         for (int k = 0; i.nodes && k < 16; ++k) {
             c.node[k][0] = i.nodes[k][0] - ox;
             c.node[k][1] = i.nodes[k][1] - oy;
@@ -1179,6 +1181,7 @@ struct Anim {
     int frames = 0;
     double worst = 0;
     double forgiven = 0;
+    double turned = 0;     // paper plane: 0 = nose towards the taskbar, 1 = away from it
     Tuning tune;
 };
 
@@ -1966,7 +1969,10 @@ public:
         size_t covers = items.size();
         for (auto& a : anims_) {
             advance(a, t);
-            if (!a.waiting) items.push_back(item(a.srv.Get(), a.win, a.tgt, a.p, a.tune));
+            if (!a.waiting) {
+                items.push_back(item(a.srv.Get(), a.win, a.tgt, a.p, a.tune));
+                items.back().turned = (float)a.turned;
+            }
             if (a.frames == 1) raiseSoon_ = true;
         }
         for (auto& g : ghosts_) {
@@ -3264,6 +3270,7 @@ private:
         a.srv = it->second.srv;
         a.win = it->second.rect;
         a.waiting = true;
+        a.turned = 1;
         a.mips = true;
         a.since = nowMs();
         a.ticket = bar.request(h);  // buttons may have moved while it was minimized
@@ -3297,8 +3304,21 @@ private:
         if (a.frames > 1) a.worst = std::max(a.worst, dt);
         double skip = std::clamp(dt - 15, 0.0, 100 - a.forgiven);  // a brief hitch should pause it, not make it jump
         a.forgiven += skip;
-        a.p = std::clamp(a.p + a.dir * std::min(dt - skip, 250.0) / a.tune.ms, 0.0, 1.0);
+        double ms = std::min(dt - skip, 250.0);
+        a.p = std::clamp(a.p + a.dir * ms / a.tune.ms, 0.0, 1.0);
+        if (a.tune.mode == MODE_PLANE) steer(a, ms);
         ++a.frames;
+    }
+
+    // A paper plane that is called back in mid-air turns around. Only while it flies, as the folds depend on where the
+    // nose is, and only if there is time for it before it lands.
+    static void steer(Anim& a, double ms) {
+        double to = a.dir < 0 ? 1 : 0, folding = a.tune.k[0], togo = std::abs(to - a.turned);
+        if (!togo || a.p <= folding) return;
+        double left = (a.dir < 0 ? a.p - folding : 1 - a.p) * a.tune.ms, turn = std::min(300.0, 0.4 * (1 - folding) * a.tune.ms);
+        if (togo == 1 && left < turn) return;
+        double by = std::min(togo, ms / std::max(1.0, std::min(turn, left / togo)));
+        a.turned += to > a.turned ? by : -by;
     }
 
     bool finished(Anim& a) {
