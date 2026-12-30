@@ -6,9 +6,10 @@
 
 enum Mode { MODE_NONE = -1, MODE_GENIE, MODE_LAMP, MODE_ZOOM, MODE_SPIN, MODE_WOBBLE, MODE_BURN, MODE_EXPLODE, MODE_FOLD,
             MODE_FLIP, MODE_SWIRL, MODE_DREAM, MODE_BEAM, MODE_DOMINO, MODE_GLIDE, MODE_ROLL, MODE_PLANE, MODE_BOUNCE, MODE_RIBBONS, MODE_TV, MODE_MELT, MODE_PIXELATE, MODE_BLINDS, MODE_SHRED,
-            MODE_HELIX, MODE_RAIN, MODE_HOLE, MODE_SHATTER, MODE_SAND, MODE_PEEL, MODE_GLITCH, MODE_COVER, MODE_EXPOSE, MODE_RANDOM };
+            MODE_HELIX, MODE_RAIN, MODE_HOLE, MODE_SHATTER, MODE_SAND, MODE_PEEL, MODE_GLITCH, MODE_COVER, MODE_EXPOSE, MODE_RING, MODE_STACK, MODE_SNOW, MODE_RAINFALL, MODE_LEAVES, MODE_FIREFLIES, MODE_FIREWORKS,
+            MODE_FIRE, MODE_SPARKS, MODE_ICE, MODE_NEON, MODE_STARDUST, MODE_ROLLUP, MODE_FADE, MODE_DIM, MODE_MAGNIFY, MODE_RANDOM };
 
-enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES, AS_HUE, AS_PERCENT_OR_OFF };
+enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES, AS_HUE, AS_PERCENT_OR_OFF, AS_TIMES };
 
 struct Param {
     const wchar_t *key, *label;
@@ -24,7 +25,7 @@ struct Effect {
     const wchar_t* note = L"";  // shown when there is nothing to tune
 };
 
-enum { MINIMIZING, CLOSING, OPENING, DRAGGING, SWITCHING, CATEGORIES };
+enum { MINIMIZING, CLOSING, OPENING, DRAGGING, SWITCHING, ROLLING, FADING, DIMMING, ZOOMING, WEATHER, DRAWING, POINTER, CATEGORIES };
 inline constexpr int kMaxParams = 6, kMaxEffects = 24;
 
 struct Category {
@@ -47,7 +48,7 @@ inline std::vector<Param> springs(float stiffness, float friction) {
 
 inline const Category g_effects[CATEGORIES] = {
     {L"Minimizing", L"&Minimizing", 1, {
-        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Windows' own animation is used. There is nothing to tune."},
+        {L"Windows", L"Windows Default", MODE_NONE, {}, L"The default Windows animation is used. There is nothing to tune."},
         {L"Genie", L"Genie", MODE_GENIE, {lengthOf(0.45f),
             {L"Bend", L"Bend before sliding", 0, 60, 25, 1, AS_PERCENT},
             {L"Tip", L"Width at the button", 30, 300, 100, 1, AS_PERCENT},
@@ -83,7 +84,7 @@ inline const Category g_effects[CATEGORIES] = {
         {L"Random", L"Random", MODE_RANDOM, {}, L"Plays one of the other effects in the list, a different one each time, each with its own settings. A window comes back the way it went."},
     }},
     {L"Closing", L"&Closing", 1, {
-        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Windows' own animation is used. There is nothing to tune."},
+        {L"Windows", L"Windows Default", MODE_NONE, {}, L"The default Windows animation is used. There is nothing to tune."},
         {L"Burn", L"Burn", MODE_BURN, {lengthOf(1, 5),
             {L"Flames", L"Flame height", 20, 400, 135, 1, AS_PIXELS},
             {L"Ragged", L"Ragged edge", 0, 400, 150, 1, AS_PIXELS},
@@ -238,22 +239,119 @@ inline const Category g_effects[CATEGORIES] = {
         {L"Wild", L"Very wobbly", MODE_WOBBLE, springs(4.5f, 1.8f)},
     }},
     {L"Switching", L"S&witching", 0, {
-        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Alt+Tab works as usual. Pick an effect to have Wompiz show the windows instead."},
+        {L"Windows", L"Windows Default", MODE_NONE, {}, L"Alt+Tab works as usual. Pick an effect to have Wompiz show the windows instead."},
         {L"CoverFlow", L"Cover Flow", MODE_COVER, {lengthOf(0.35f, 2),
             {L"Size", L"Size", 20, 80, 50, 1, AS_PERCENT},
             {L"Tilt", L"Tilt", 0, 80, 55, 1, AS_DEGREES},
             {L"Reflection", L"Reflection", 0, 100, 40, 1, AS_PERCENT},
             {L"Darken", L"Darken the desktop", 0, 100, 75, 1, AS_PERCENT}}},
+        {L"Ring", L"Ring", MODE_RING, {lengthOf(0.4f, 2),
+            {L"Size", L"Size", 20, 80, 46, 1, AS_PERCENT},
+            {L"Tilt", L"Seen from above", 0, 60, 27, 1, AS_DEGREES},
+            {L"Reflection", L"Reflection", 0, 100, 30, 1, AS_PERCENT},
+            {L"Darken", L"Darken the desktop", 0, 100, 80, 1, AS_PERCENT}}},
+        {L"Flip3D", L"Flip 3D", MODE_STACK, {lengthOf(0.35f, 2),
+            {L"Size", L"Size", 20, 80, 58, 1, AS_PERCENT},
+            {L"Tilt", L"Tilt", 0, 70, 38, 1, AS_DEGREES},
+            {L"Reflection", L"Reflection", 0, 100, 0, 1, AS_PERCENT},
+            {L"Darken", L"Darken the desktop", 0, 100, 70, 1, AS_PERCENT}}},
         {L"Expose", L"Expos\u00e9", MODE_EXPOSE, {lengthOf(0.35f, 2),
             {L"Size", L"Size", 40, 96, 86, 1, AS_PERCENT},
             {L"Gap", L"Spacing", 0, 150, 40, 1, AS_PIXELS},
             hueOf(L"Highlight colour", 0x8B7CFF),
             {L"Darken", L"Darken the desktop", 0, 100, 85, 1, AS_PERCENT}}},
     }},
+    {L"Rolling", L"Rolling &up", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick Roll up to turn a window into just its title bar: scroll up on the title bar, and down again to unroll it."},
+        {L"RollUp", L"Roll up", MODE_ROLLUP, {{L"Length", L"Length", 0.02f, 1, 0.2f, 0.01f, AS_SECONDS}}},
+    }},
+    {L"Fading", L"&Fading", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick See-through to look through a window: hold the Windows key and Alt, and scroll over it."},
+        {L"SeeThrough", L"See-through", MODE_FADE, {
+            {L"Least", L"Fades down to", 10, 90, 20, 1, AS_PERCENT},
+            {L"Step", L"Each step", 2, 30, 8, 1, AS_PERCENT}}},
+    }},
+    {L"Dimming", L"D&imming", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick Dim the rest to darken everything but the window you are using."},
+        {L"Dim", L"Dim the rest", MODE_DIM, {{L"Length", L"Length", 0.02f, 2, 0.3f, 0.01f, AS_SECONDS},
+            {L"Darken", L"Darken by", 5, 90, 35, 1, AS_PERCENT}}},
+    }},
+    {L"Zooming", L"&Zooming", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick Zoom to look closer at the screen: hold the Windows key and scroll."},
+        {L"Zoom", L"Zoom", MODE_MAGNIFY, {{L"Length", L"Length", 0.02f, 1, 0.2f, 0.01f, AS_SECONDS},
+            {L"Step", L"Each step", 5, 100, 25, 1, AS_PERCENT},
+            {L"Most", L"Up to", 2, 16, 8, 0.5f, AS_TIMES}}},
+    }},
+    {L"Weather", L"Weat&her", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick something to have it fall or fly over the desktop. Snow piles up on your windows, and leaves settle on them."},
+        {L"Snow", L"Snow", MODE_SNOW, {
+            {L"Amount", L"Amount", 10, 300, 100, 5, AS_PERCENT},
+            {L"Size", L"Size of the flakes", 50, 250, 100, 5, AS_PERCENT},
+            {L"Speed", L"Speed", 30, 300, 100, 5, AS_PERCENT},
+            {L"Wind", L"Wind", -100, 100, 15, 1, AS_PERCENT},
+            {L"Pile", L"Piles up to", 0, 150, 40, 1, AS_PIXELS}}},
+        {L"Rain", L"Rain", MODE_RAINFALL, {
+            {L"Amount", L"Amount", 10, 300, 100, 5, AS_PERCENT},
+            {L"Speed", L"Speed", 30, 200, 100, 5, AS_PERCENT},
+            {L"Wind", L"Wind", -100, 100, 15, 1, AS_PERCENT},
+            {L"Splash", L"Splashes", 0, 300, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xA8CCF5)}},
+        {L"Leaves", L"Autumn leaves", MODE_LEAVES, {
+            {L"Length", L"Lie for", 1, 120, 25, 1, AS_SECONDS},
+            {L"Amount", L"Amount", 10, 300, 100, 5, AS_PERCENT},
+            {L"Size", L"Size of the leaves", 50, 250, 100, 5, AS_PERCENT},
+            {L"Speed", L"Speed", 30, 300, 100, 5, AS_PERCENT},
+            {L"Wind", L"Wind", -100, 100, 20, 1, AS_PERCENT},
+            hueOf(L"Colour", 0xD96B1A)}},
+        {L"Fireflies", L"Fireflies", MODE_FIREFLIES, {
+            {L"Amount", L"Amount", 10, 300, 100, 5, AS_PERCENT},
+            {L"Size", L"Size", 50, 250, 100, 5, AS_PERCENT},
+            {L"Speed", L"Speed", 30, 300, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xC7FF4F)}},
+        {L"Fireworks", L"Fireworks", MODE_FIREWORKS, {
+            {L"Length", L"One about every", 0.5f, 60, 5, 0.5f, AS_SECONDS},
+            {L"Amount", L"Sparks", 30, 250, 100, 5, AS_PERCENT},
+            {L"Size", L"Size", 40, 250, 100, 5, AS_PERCENT}}},
+    }},
+    {L"Drawing", L"Drawi&ng", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick something to draw on the screen with: hold the Windows key and Shift, and drag with the left mouse button."},
+        {L"Fire", L"Fire", MODE_FIRE, {
+            {L"Length", L"Burns for", 0.5f, 20, 4, 0.1f, AS_SECONDS},
+            {L"Size", L"Flame size", 30, 300, 100, 5, AS_PERCENT},
+            hueOf(L"Flame colour", 0xFF8014)}},
+        {L"Sparks", L"Sparks", MODE_SPARKS, {
+            {L"Length", L"Burns for", 0.5f, 20, 3, 0.1f, AS_SECONDS},
+            {L"Size", L"Size", 30, 300, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xFFB340)}},
+        {L"Ice", L"Ice", MODE_ICE, {
+            {L"Length", L"Melts after", 1, 60, 8, 0.5f, AS_SECONDS},
+            {L"Size", L"Size of the crystals", 30, 300, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xB3DEFF)}},
+        {L"Neon", L"Neon light", MODE_NEON, {
+            {L"Length", L"Shines for", 1, 60, 6, 0.5f, AS_SECONDS},
+            {L"Size", L"Size", 30, 300, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xFF40B5)}},
+        {L"Fireworks", L"Fireworks", MODE_FIREWORKS, {
+            {L"Size", L"Size", 40, 250, 100, 5, AS_PERCENT},
+            {L"Amount", L"Sparks", 30, 250, 100, 5, AS_PERCENT}}},
+    }},
+    {L"Pointer", L"&Pointer", 0, {
+        {L"Off", L"Off", MODE_NONE, {}, L"Pick what the mouse pointer leaves behind as it moves."},
+        {L"Stardust", L"Stardust", MODE_STARDUST, {
+            {L"Length", L"Lasts", 0.2f, 4, 0.9f, 0.05f, AS_SECONDS},
+            {L"Amount", L"Amount", 10, 300, 100, 5, AS_PERCENT},
+            {L"Size", L"Size", 50, 250, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xFFDE99)}},
+        {L"Sparks", L"Sparks", MODE_SPARKS, {
+            {L"Length", L"Lasts", 0.2f, 4, 0.7f, 0.05f, AS_SECONDS},
+            {L"Amount", L"Amount", 10, 300, 100, 5, AS_PERCENT},
+            {L"Size", L"Size", 50, 250, 100, 5, AS_PERCENT},
+            hueOf(L"Colour", 0xFFA638)}},
+    }},
 };
 
 // What the user has chosen. Written by the settings window, read by the engine.
-inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 0, 2, 0};
+inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 0, 2};
 inline std::atomic<float> g_value[CATEGORIES][kMaxEffects][kMaxParams];
 // Goes with a hue: how saturated and how bright the colour is, compared to the effect's own (1).
 inline std::atomic<float> g_tint[CATEGORIES][kMaxEffects][2];

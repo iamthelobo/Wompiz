@@ -19,6 +19,7 @@ inline std::atomic<HWND> g_reopening{nullptr};        // window about to hide an
 inline std::atomic<bool> g_trySwitching{false};       // show how Alt+Tab looks, without switching
 
 int repairAll();        // main.cpp
+void logf(const char* format, ...);
 void loadSettings();    // reads wompiz.ini, next to wompiz.exe
 bool startsWithWindows();
 bool setStartsWithWindows(bool on);

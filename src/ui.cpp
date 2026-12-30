@@ -139,7 +139,7 @@ float fromSlider(const Param& p, int pos) {
 }
 
 std::wstring valueText(const Param& p, float v) {
-    static const wchar_t* format[] = {L"%.2f s", L"%.0f%%", L"%.0f px", L"%.0f", L"%.1f", L"%.1f", L"%.0f\u00b0", L"%.0f\u00b0", L"%.0f%%"};
+    static const wchar_t* format[] = {L"%.2f s", L"%.0f%%", L"%.0f px", L"%.0f", L"%.1f", L"%.1f", L"%.0f\u00b0", L"%.0f\u00b0", L"%.0f%%", L"%.1f\u00d7"};
     if (p.unit == AS_PERCENT_OR_OFF && v == 0) return L"Off";
     wchar_t t[32];
     swprintf(t, 32, format[p.unit], v == 0 ? 0.0 : (double)v);
@@ -199,14 +199,15 @@ int hueRow() {
     return -1;
 }
 
-const int kWidth = 692, kHeight = 526, kLine = 390, kLine2 = 470;  // client area, in 96 dpi units
-const int kFirstRow = 136, kRow = 34;  // of the sliders
+const int kWidth = 836, kHeight = 588, kLine = 452, kLine2 = 532;  // client area, in 96 dpi units
+const int kTabs = 6;  // in a row
+const int kFirstRow = 198, kRow = 34;  // of the sliders
 
 // The colour itself is a button at the end of its slider, and comes right after it for the Tab key.
 void placeSwatch(HWND h) {
     int i = hueRow();
     HWND s = GetDlgItem(h, ID_SWATCH);
-    if (i >= 0) SetWindowPos(s, GetDlgItem(h, ID_SLIDER + i), px(h, 612), px(h, kFirstRow + kRow * i + 3), px(h, 60), px(h, 28), SWP_NOACTIVATE);
+    if (i >= 0) SetWindowPos(s, GetDlgItem(h, ID_SLIDER + i), px(h, kWidth - 80), px(h, kFirstRow + kRow * i + 3), px(h, 60), px(h, 28), SWP_NOACTIVATE);
     ShowWindow(s, i >= 0 ? SW_SHOW : SW_HIDE);
 }
 
@@ -220,27 +221,27 @@ void layout(HWND h) {
         MoveWindow(c, px(h, x), px(h, y), px(h, w), px(h, height), FALSE);
         SendMessageW(c, WM_SETFONT, (WPARAM)g_font, FALSE);
     };
-    for (int c = 0; c < CATEGORIES; ++c) place(ID_TAB + c, 20 + 132 * c, 18, 124, 54);
-    place(ID_LABEL, 20, 92, 130, 28);
-    place(ID_CHOICE, 158, 92, 398, 560);
-    place(ID_TRY, 568, 91, 104, 30);
-    place(ID_HINT, 568, 92, 104, 28);
-    place(ID_NOTE, 20, 142, 652, 80);
+    for (int c = 0; c < CATEGORIES; ++c) place(ID_TAB + c, 20 + 134 * (c % kTabs), 18 + 62 * (c / kTabs), 126, 54);
+    place(ID_LABEL, 20, 154, 130, 28);
+    place(ID_CHOICE, 158, 154, kWidth - 294, 560);
+    place(ID_TRY, kWidth - 124, 153, 104, 30);
+    place(ID_HINT, kWidth - 124, 154, 104, 28);
+    place(ID_NOTE, 20, 204, kWidth - 40, 80);
     for (int i = 0; i < kMaxParams; ++i) {
         int y = kFirstRow + kRow * i;
         place(ID_NAME + i, 20, y, 134, kRow);
-        place(ID_SLIDER + i, 158, y, 442, kRow);
-        place(ID_VALUE + i, 606, y, 66, kRow);
+        place(ID_SLIDER + i, 158, y, kWidth - 250, kRow);
+        place(ID_VALUE + i, kWidth - 86, y, 66, kRow);
     }
     placeSwatch(h);
-    place(ID_RESET, 544, 344, 128, 30);
-    place(ID_CORNERS, 20, 424, 134, 28);
+    place(ID_RESET, kWidth - 148, 406, 128, 30);
+    place(ID_CORNERS, 20, 486, 134, 28);
     for (int i = 0; i < 4; ++i) {
-        place(ID_CORNER_NAME + i, 158 + 130 * i, 400, 124, 22);
-        place(ID_CORNER + i, 158 + 130 * i, 424, 124, 200);
+        place(ID_CORNER_NAME + i, 158 + 166 * i, 462, 160, 22);
+        place(ID_CORNER + i, 158 + 166 * i, 486, 160, 200);
     }
-    place(ID_STARTUP, 20, 484, 320, 28);
-    place(ID_RESET_ALL, 544, 483, 128, 30);
+    place(ID_STARTUP, 20, 546, 320, 28);
+    place(ID_RESET_ALL, kWidth - 148, 545, 128, 30);
     setIcons(h);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -551,7 +552,7 @@ LRESULT drawTab(NMCUSTOMDRAW* d) {
         effect = text.substr(cut + 1);
         text.resize(cut);
     }
-    int side = px(b, 14), middle = r.bottom / 2;
+    int side = px(b, 10), middle = r.bottom / 2;
     RECT top = {side, px(b, 7), r.right - side, middle + px(b, 1)}, bottom = {side, middle, r.right - side, r.bottom - px(b, 7)};
     SetBkMode(d->hdc, TRANSPARENT);
     HGDIOBJ old = SelectObject(d->hdc, g_fontBold);
@@ -618,7 +619,7 @@ LRESULT drawCheckbox(NMCUSTOMDRAW* d) {
 // ---------------------------------------------------------------- settings window
 
 void enableTry(HWND h) {
-    EnableWindow(GetDlgItem(h, ID_TRY), !g_preview && g_tuned != DRAGGING && enabled(g_tuned));
+    EnableWindow(GetDlgItem(h, ID_TRY), !g_preview && (g_tuned < DRAGGING || g_tuned == SWITCHING) && enabled(g_tuned));
 }
 
 void showValue(HWND h, int i) {
@@ -647,8 +648,10 @@ void showCategory(HWND h, int c) {
     for (auto& each : g_effects[c].effects) SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)each.name);
     SendMessageW(box, CB_SETCURSEL, g_chosen[c], 0);
     auto show = [&](int id, bool on) { ShowWindow(GetDlgItem(h, id), on ? SW_SHOW : SW_HIDE); };
-    show(ID_TRY, c != DRAGGING);
-    show(ID_HINT, c == DRAGGING && enabled(c));
+    show(ID_TRY, c < DRAGGING || c == SWITCHING);
+    const wchar_t* hint = c == DRAGGING ? L"Drag to try" : c == DRAWING ? L"Win+Shift+drag" : c == ROLLING ? L"Scroll title bar" : c == FADING ? L"Win+Alt+scroll" : c == ZOOMING ? L"Win+scroll" : nullptr;
+    show(ID_HINT, hint && enabled(c));
+    if (hint) SetDlgItemTextW(h, ID_HINT, hint);
     enableTry(h);
     SetDlgItemTextW(h, ID_NOTE, e.note);
     show(ID_NOTE, e.params.empty());
@@ -1133,7 +1136,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
                     SetForegroundWindow(h);
                 }
-                SetFocus(GetDlgItem(h, g_tuned == DRAGGING ? ID_CHOICE : ID_TRY));
+                SetFocus(GetDlgItem(h, g_tuned < DRAGGING || g_tuned == SWITCHING ? ID_TRY : ID_CHOICE));
             }
             return 0;
         case WM_CTLCOLORSTATIC:
@@ -1346,7 +1349,7 @@ void loadSettings() {
     int oldMs = GetPrivateProfileIntW(L"Wompiz", L"DurationMs", 0, ini.c_str());
     for (int c = 0; c < CATEGORIES; ++c) {
         auto& effects = g_effects[c].effects;
-        static const wchar_t* oldKeys[] = {L"MinimizeEffect", L"CloseEffect", nullptr, L"Wobble", nullptr};
+        static const wchar_t* oldKeys[CATEGORIES] = {L"MinimizeEffect", L"CloseEffect", nullptr, L"Wobble", nullptr};
         int old = oldKeys[c] ? (int)GetPrivateProfileIntW(L"Wompiz", oldKeys[c], -1, ini.c_str()) : -1;
         if (c == CLOSING && old == 4) old = (int)effects.size() - 1;  // Random
         g_chosen[c] = old >= 0 && old < (int)effects.size() ? old : g_effects[c].fallback;

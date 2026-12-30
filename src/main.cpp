@@ -45,7 +45,9 @@
 #include "effects.h"
 #include "shaders.h"
 #include "switcher.h"
+#include "tools.h"
 #include "ui.h"
+#include "weather.h"
 
 #include <algorithm>
 #include <array>
@@ -91,14 +93,14 @@ static double nowMs() {
     return t.QuadPart * 1000.0 / f.QuadPart;
 }
 
-static void logf(const char* fmt, ...) {
+void logf(const char* fmt, ...) {
     if (!g_log) return;
-    fprintf(g_log, "%10.1f  ", nowMs());
+    char line[600];
     va_list a;
     va_start(a, fmt);
-    vfprintf(g_log, fmt, a);
+    vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
-    fputc('\n', g_log);
+    fprintf(g_log, "%10.1f  %s\n", nowMs(), line);  // all at once, as several threads write to it
     fflush(g_log);
 }
 
@@ -120,7 +122,7 @@ static LONG height(const RECT& r) { return r.bottom - r.top; }
 static bool visibleRect(HWND h, RECT& r) {
     if (IsIconic(h)) return false;
     if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) return false;
-    return width(r) > 40 && height(r) > 40 && r.left > -30000 && r.top > -30000;
+    return width(r) > 40 && height(r) > 20 && r.left > -30000 && r.top > -30000;
 }
 
 // Borderless and covering its monitor: a game or video, best left alone.
@@ -251,10 +253,87 @@ static void disarm(HWND h, bool patient = true) {
     RemovePropW(h, kProp);
 }
 
+// ---------------------------------------------------------------- see-through and rolled up windows (see tools.h)
+
+static const wchar_t kFaded[] = L"Wompiz.Faded";    // like kProp, but bits 16-23 are the opacity it was given
+static const wchar_t kRolled[] = L"Wompiz.Rolled";  // the height it had
+
+bool usable(HWND h) { return eligible(h) && !IsIconic(h); }
+
+int fadedTo(HWND h) {
+    if (!IsWindow(h) || GetPropW(h, kProp)) return -1;  // hidden, as an effect is being shown
+    if (UINT_PTR saved = (UINT_PTR)GetPropW(h, kFaded)) return (int)(saved >> 16 & 255);
+    COLORREF key;
+    BYTE alpha;
+    DWORD flags;
+    if (!(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED)) return 255;
+    return GetLayeredWindowAttributes(h, &key, &alpha, &flags) && flags == LWA_ALPHA ? alpha : -1;
+}
+
+bool fade(HWND h, int to) {
+    std::unique_lock<std::timed_mutex> l(lockOf(h), std::try_to_lock);
+    if (!l || !IsWindow(h) || GetPropW(h, kProp)) return false;
+    UINT_PTR saved = (UINT_PTR)GetPropW(h, kFaded);
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if (!saved) {
+        if (to >= 255) return true;
+        int before = 255;
+        if (ex & WS_EX_LAYERED) {
+            COLORREF key;
+            BYTE alpha;
+            DWORD flags;
+            if (!GetLayeredWindowAttributes(h, &key, &alpha, &flags) || flags != LWA_ALPHA) return false;
+            before = alpha;
+        } else if (!answers(h, 200)) {
+            return false;
+        }
+        saved = 1 | (ex & WS_EX_LAYERED ? 2 : 0) | (UINT_PTR)before << 8;
+    }
+    if (to >= 255) {
+        SetLayeredWindowAttributes(h, 0, (BYTE)(saved >> 8), LWA_ALPHA);
+        if (!(saved & 2) && answers(h, 200)) {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+            RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+        RemovePropW(h, kFaded);
+        return true;
+    }
+    if (!SetPropW(h, kFaded, (HANDLE)((saved & 0xFFFF) | (UINT_PTR)to << 16))) return false;
+    if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    return SetLayeredWindowAttributes(h, 0, (BYTE)to, LWA_ALPHA) != 0;
+}
+
+int rolledFrom(HWND h) { return (int)(UINT_PTR)GetPropW(h, kRolled); }
+
+bool markRolled(HWND h, int from) {
+    if (from) return SetPropW(h, kRolled, (HANDLE)(UINT_PTR)from) != 0;
+    RemovePropW(h, kRolled);
+    return true;
+}
+
+// Gives it the height it had, unless it has been made larger since.
+static void unroll(HWND h) {
+    RECT r;
+    int from = rolledFrom(h);
+    if (IsIconic(h) || IsZoomed(h)) {
+        WINDOWPLACEMENT p = {sizeof p};
+        if (GetWindowPlacement(h, &p) && p.rcNormalPosition.bottom - p.rcNormalPosition.top < from / 2) {
+            p.rcNormalPosition.bottom = p.rcNormalPosition.top + from;
+            p.flags |= WPF_ASYNCWINDOWPLACEMENT;
+            SetWindowPlacement(h, &p);
+        }
+    } else if (GetWindowRect(h, &r) && height(r) < from) {
+        SetWindowPos(h, nullptr, 0, 0, width(r), from, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+    }
+    markRolled(h, 0);
+}
+
 int repairAll() {
     int n = 0;
     EnumWindows([](HWND h, LPARAM p) -> BOOL {
         if (GetPropW(h, kProp)) { disarm(h, false); ++*(int*)p; }
+        if (GetPropW(h, kFaded)) { fade(h, 255); ++*(int*)p; }
+        if (GetPropW(h, kRolled)) { unroll(h); ++*(int*)p; }
         return TRUE;
     }, (LPARAM)&n);
     return n;
@@ -1335,8 +1414,9 @@ struct Wobble {
     }
 };
 
-// Alt+Tab, in one of two ways. Cover Flow: the windows stand in a row, turned towards the middle, where the selected
-// one faces you. Expose (`grid`): they shrink until all of them fit on the screen side by side, each on its own monitor.
+// Alt+Tab, in one of four ways. Cover Flow: the windows stand in a row, turned towards the middle, where the selected
+// one faces you. Ring: they stand in a circle, and the selected one is nearest. Flip 3D: they stand behind each other,
+// and the one in front flies past you to the back. Expose (`grid`): they shrink until all of them fit on the screen side by side, each on its own monitor.
 struct Flow {
     struct Box { float x = 0, y = 0, w = 0, h = 0; };  // the middle, and the size
     struct Card {
@@ -1395,6 +1475,60 @@ struct Flow {
         if (grid || !ring()) goal = selected();
         if (grid) at = goal;
         still = false;
+    }
+
+    // Where a window stands once the switcher is open, compared to the middle of the screen. In pixels.
+    struct Pose {
+        float x = 0, lift = 0, away = 0, yaw = 0;
+        float seen = 1, bright = 1;
+        double depth = 0;  // those with more of it are drawn first
+    };
+    Pose pose(int i) const {
+        Pose p;
+        const float W = float(screen.right - screen.left), H = float(screen.bottom - screen.top), angle = tune.k[1] * 3.14159265f / 180;
+        const int n = count();
+        double o = offset(i, at);
+        if (tune.mode == MODE_RING) {
+            double turn = 2 * 3.14159265358979 * o / std::max(2, n);
+            const float radius = 0.4f * W, back = (float)(1 - std::cos(turn)) / 2;  // 0 = nearest, 1 = at the far side
+            p.x = radius * (float)std::sin(turn);
+            p.away = 1.3f * radius * back;
+            p.lift = 1.3f * radius * back * std::sin(angle);
+            p.yaw = 0.5f * (float)std::sin(turn);
+            p.bright = 1 - 0.45f * back;
+            p.depth = back;
+        } else if (tune.mode == MODE_STACK) {
+            double place = std::fmod(o + 2.0 * n, n), past = n > 1 ? place - (n - 1) : 0;  // past: on its way from the front to the back
+            const float gaps = (float)std::max(1, n - 1);
+            p.yaw = -angle;
+            p.depth = place;
+            if (past > 0.5) {  // the first half of that: towards you, until it is gone
+                float gone = 2 * (float)(1 - past);
+                p.x = 0.12f * W + 0.1f * W * gone;
+                p.away = -0.5f * H * gone;
+                p.lift = -0.12f * H * gone;
+                p.seen = 1 - gone;
+                p.depth = -gone;
+            } else {
+                float d = (float)place;
+                p.x = 0.12f * W - d * std::min(0.12f * W, 0.75f * W / gaps);
+                p.away = d * std::min(0.32f * H, 2.2f * H / gaps);
+                p.lift = d * std::min(0.13f * H, 0.95f * H / gaps);
+                if (past > 0) p.seen = 1 - 2 * (float)past;
+                p.bright = 1 - 0.3f * std::min(1.f, d / 6);
+            }
+        } else {
+            float far_ = std::abs((float)o), side = o < 0 ? -1.f : 1.f, box = W * tune.k[0];
+            float a = std::min(far_, 1.f), m = a * a * (3 - 2 * a);  // 0 = facing you, 1 = standing aside
+            p.x = side * (m * (0.5f * box + 0.13f * W) + std::max(0.f, far_ - 1) * 0.13f * W);
+            p.away = m * (0.5f * box * std::sin(angle) + 0.12f * H);
+            p.yaw = side * m * angle;
+            p.seen = std::clamp(7 - far_, 0.f, 1.f);
+            if (ring()) p.seen *= (float)std::clamp(2 * std::min(farRight() - o, o - farRight() + n), 0.0, 1.0);
+            p.bright = 1 - 0.35f * m;
+            p.depth = far_;
+        }
+        return p;
     }
 };
 
@@ -2459,7 +2593,7 @@ private:
         float rest = f.fading ? (float)std::max(0.0, 1 - (t - f.fading) / 80) : 1;
 
         const float W = (float)width(f.screen), H = (float)height(f.screen), eyeX = f.screen.left + W / 2, eyeY = f.screen.top + H / 2;
-        const float boxW = W * f.tune.k[0], boxH = H * f.tune.k[0], tilt = f.tune.k[1] * 3.14159265f / 180, distance = 1.5f * H;
+        const float boxW = W * f.tune.k[0], boxH = H * f.tune.k[0], distance = 1.5f * H;
         const float ground = eyeY + boxH / 2 - 0.03f * H;
         auto add = [&](ID3D11ShaderResourceView* srv, float kind, SIZE size, float opacity) -> Renderer::Item& {
             return sheet(items, f, srv, kind, size, opacity);
@@ -2475,9 +2609,13 @@ private:
         }
 
         std::vector<int> order(f.cards.size());
-        for (int i = 0; i < f.count(); ++i) order[i] = i;
-        auto depth = [&](int i) { return i == f.chosen && f.leaving ? -1.0 : std::abs(f.offset(i, f.at)); };
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return depth(a) > depth(b); });
+        std::vector<Flow::Pose> poses;
+        for (int i = 0; i < f.count(); ++i) {
+            order[i] = i;
+            poses.push_back(f.pose(i));
+            if (i == f.chosen && f.leaving) poses[i].depth = -2;
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return poses[a].depth > poses[b].depth; });
         f.drawn.clear();
         for (int i : order) {
             Flow::Card& c = f.cards[i];
@@ -2485,22 +2623,17 @@ private:
             bool image = s != snaps_.end() && s->second.srv;
             if (!image && !c.blank) continue;
             SIZE size = image ? s->second.size : c.blankSize;
-            float o = (float)f.offset(i, f.at), far_ = std::abs(o), side = o < 0 ? -1.f : 1.f;
-            float a = std::min(far_, 1.f), m = a * a * (3 - 2 * a);  // 0 = facing you, 1 = standing aside
-
+            const Flow::Pose& p = poses[i];
             bool lands = f.leaving && i == f.chosen;
-            float seen = std::clamp(7 - far_, 0.f, 1.f);
-            if (f.ring()) seen *= (float)std::clamp(2 * std::min(f.farRight() - o, o - f.farRight() + f.count()), 0.0, 1.0);
+            float seen = p.seen;
             if (lands) seen = seen + (1 - seen) * (1 - e);
             else if (f.leaving) seen *= e;
             else if (i || !f.active) seen *= std::min(1.f, c.here ? 3 * e : e);
             if (seen <= 0) continue;
 
-            // Its place in the row, and from there part of the way back to its place on the screen.
+            // Its place among the others, and from there part of the way back to its place on the screen.
             float fit = std::min({boxW / size.cx, boxH / size.cy, image ? 1.25f : 10.f});
-            float cw = size.cx * fit, ch = size.cy * fit, yaw = side * m * tilt;
-            float cx = eyeX + side * (m * (0.5f * boxW + 0.13f * W) + std::max(0.f, far_ - 1) * 0.13f * W), bottom = ground;
-            float away = m * (0.5f * boxW * std::sin(tilt) + 0.12f * H);
+            float cw = size.cx * fit, ch = size.cy * fit, yaw = p.yaw, cx = eyeX + p.x, bottom = ground - p.lift, away = p.away;
             if (c.here) {
                 float back = 1 - e;
                 cx += back * ((c.place.left + c.place.right) / 2.f - cx);
@@ -2516,7 +2649,7 @@ private:
                 float q = across * cw / 2, z = away - q * std::sin(yaw), w = std::max(0.15f, 1 + z / distance);
                 return {eyeX * w + (cx + q * std::cos(yaw) - eyeX), eyeY * w + (y - eyeY), w};
             };
-            float bright = 1 - 0.35f * m * e, corners = 8 * f.unit * (IsZoomed(c.h) ? e : 1);
+            float bright = 1 - (1 - p.bright) * e, corners = 8 * f.unit * (IsZoomed(c.h) ? e : 1);
             ID3D11ShaderResourceView* srv = image ? s->second.srv.Get() : c.blank.Get();
             if (f.tune.k[2] > 0 && e > 0) {
                 auto& r = add(srv, 1, size, seen * e * rest);
@@ -2542,7 +2675,7 @@ private:
             float seen = 1 - 2 * (float)std::abs(f.offset(i, f.at));
             if (seen <= 0 || !c.name) continue;
             auto& n = add(c.name.Get(), 3, c.nameSize, seen * e * e);
-            float l = std::round(eyeX - c.nameSize.cx / 2.f), top = std::round(ground + 22 * f.unit);
+            float x = eyeX + (f.tune.mode == MODE_STACK ? 0.12f * W : 0), l = std::round(x - c.nameSize.cx / 2.f), top = std::round(ground + 22 * f.unit);
             flat(n, l, top, l + c.nameSize.cx, top + c.nameSize.cy);
         }
     }
@@ -3378,6 +3511,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         g_userAnimates = minAnimate != 0;
         setMinAnimate(0);
         startUi(inst);
+        startWeather();
+        startTools();
         HWINEVENTHOOK hook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, onWinEvent, 0, 0,
                                              WINEVENT_OUTOFCONTEXT);
         HWINEVENTHOOK hook2 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, onWinEvent, 0, 0,
@@ -3425,6 +3560,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         UnhookWinEvent(hook2);
         UnhookWinEvent(hook3);
         UnhookWinEvent(hook4);
+        stopTools();
+        stopWeather();
         app.shutdown();  // before the settings window goes: it may be hidden, and must be running to be un-hidden
         setMinAnimate(minAnimate);
         stopUi();
