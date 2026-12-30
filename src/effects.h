@@ -6,7 +6,7 @@
 
 enum Mode { MODE_NONE = -1, MODE_GENIE, MODE_LAMP, MODE_ZOOM, MODE_SPIN, MODE_WOBBLE, MODE_BURN, MODE_EXPLODE, MODE_FOLD,
             MODE_FLIP, MODE_SWIRL, MODE_DREAM, MODE_BEAM, MODE_DOMINO, MODE_GLIDE, MODE_ROLL, MODE_PLANE, MODE_BOUNCE, MODE_RIBBONS, MODE_TV, MODE_MELT, MODE_PIXELATE, MODE_BLINDS, MODE_SHRED,
-            MODE_HELIX, MODE_RAIN, MODE_HOLE, MODE_SHATTER, MODE_SAND, MODE_PEEL, MODE_GLITCH, MODE_RANDOM };
+            MODE_HELIX, MODE_RAIN, MODE_HOLE, MODE_SHATTER, MODE_SAND, MODE_PEEL, MODE_GLITCH, MODE_COVER, MODE_EXPOSE, MODE_RANDOM };
 
 enum Unit { AS_SECONDS, AS_PERCENT, AS_PIXELS, AS_COUNT, AS_DECIMAL, AS_TURNS, AS_DEGREES, AS_HUE };
 
@@ -24,7 +24,7 @@ struct Effect {
     const wchar_t* note = L"";  // shown when there is nothing to tune
 };
 
-enum { MINIMIZING, CLOSING, OPENING, DRAGGING, CATEGORIES };
+enum { MINIMIZING, CLOSING, OPENING, DRAGGING, SWITCHING, CATEGORIES };
 inline constexpr int kMaxParams = 5, kMaxEffects = 24;
 
 struct Category {
@@ -235,10 +235,23 @@ inline const Category g_effects[CATEGORIES] = {
         {L"Normal", L"Wobbly", MODE_WOBBLE, springs(8, 3)},
         {L"Wild", L"Very wobbly", MODE_WOBBLE, springs(4.5f, 1.8f)},
     }},
+    {L"Switching", L"S&witching", 0, {
+        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Alt+Tab works as usual. Pick an effect to have Genie show the windows instead."},
+        {L"CoverFlow", L"Cover Flow", MODE_COVER, {lengthOf(0.35f, 2),
+            {L"Size", L"Size", 20, 80, 50, 1, AS_PERCENT},
+            {L"Tilt", L"Tilt", 0, 80, 55, 1, AS_DEGREES},
+            {L"Reflection", L"Reflection", 0, 100, 40, 1, AS_PERCENT},
+            {L"Darken", L"Darken the desktop", 0, 100, 75, 1, AS_PERCENT}}},
+        {L"Expose", L"Expos\u00e9", MODE_EXPOSE, {lengthOf(0.35f, 2),
+            {L"Size", L"Size", 40, 96, 86, 1, AS_PERCENT},
+            {L"Gap", L"Spacing", 0, 150, 40, 1, AS_PIXELS},
+            hueOf(L"Highlight colour", 0x8B7CFF),
+            {L"Darken", L"Darken the desktop", 0, 100, 85, 1, AS_PERCENT}}},
+    }},
 };
 
 // What the user has chosen. Written by the settings window, read by the engine.
-inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 0, 2};
+inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 0, 2, 0};
 inline std::atomic<float> g_value[CATEGORIES][kMaxEffects][kMaxParams];
 
 inline const Effect& chosen(int category) { return g_effects[category].effects[g_chosen[category]]; }

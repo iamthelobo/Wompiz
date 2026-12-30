@@ -26,7 +26,7 @@ cbuffer C : register(b0) {
     float shadow;     // strength of the drawn window shadow (wobble)
     float pad;
     float4 k;         // this effect's own settings, in the order of effects.h
-    float4 node[16];  // wobble: 4 x 4 control points
+    float4 node[16];  // wobble: 4 x 4 control points; cover: the four corners, as x * w, y * w, w
 };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
@@ -60,6 +60,7 @@ SamplerState smp : register(s0);
 #define SAND 27
 #define PEEL 28
 #define GLITCH 29
+#define COVER 30
 static const float PI = 3.14159265;
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; float shade : TEXCOORD1; float fade : TEXCOORD2; float3 rim : TEXCOORD3; };
 
@@ -400,6 +401,15 @@ V vs(uint id : SV_VertexID) {
         p.z = curl * (1 - c) + 0.3 * flat_;
         shade = a < PI / 2 ? 1 - 0.3 * sn * sn : 0.98 - 0.35 * sn * sn;
         alpha = a > PI / 2;    // showing its back
+    } else if (mode == COVER) {
+        // A sheet in space, with room for its shadow. The engine has worked out where its corners are.
+        float2 m = k.x == 0 || k.x == 4 ? 60 * unit / to : 0;
+        uv = lerp(-m, 1 + m, g);
+        float3 at = lerp(lerp(node[0].xyz, node[1].xyz, uv.x), lerp(node[2].xyz, node[3].xyz, uv.x), uv.y);
+        V o = (V)0;
+        o.pos = float4(at.x / view.x * 2 - at.z, at.z - at.y / view.y * 2, 0, at.z);
+        o.uv = uv;
+        return o;
     } else {
         // Fold: collapses like an accordion, lit from above.
         uint FOLDS = (uint)k.x;
@@ -580,6 +590,25 @@ float4 glitch(float2 uv) {
     return c * step(progress, last_);
 }
 
+// Alt+Tab. k.x is what to draw: 0 a window, 1 its reflection, 2 the dark behind them all, 3 a name,
+// 4 the outline of the selected one. k.y is how bright (or dark) it is, k.z how strong the reflection, and k.w the
+// radius of the corners. For an outline, k.y is its colour and k.z its width.
+float4 cover(float2 uv) {
+    if (k.x == 2) return float4(0, 0, 0, saturate(k.y * (0.88 + 0.5 * dot(uv - 0.5, uv - 0.5)))) * opacity;
+    if (k.x == 3) return tex.Sample(smp, uv) * opacity;
+    float2 box = tgt.zw - tgt.xy, q = abs(uv - 0.5) * box - 0.5 * box + k.w;
+    float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - k.w;      // pixels outside the window
+    if (k.x == 4) {
+        float past = abs(d) - 0.5 * k.z, a = saturate(max(0.5 - past, d > 0 ? 0.5 * exp(-max(past, 0) / (10 * unit)) : 0));
+        return float4(hue(float3(0.545, 0.486, 1), k.y) * a, a) * opacity;
+    }
+    float4 c = tex.Sample(smp, saturate(uv)) * saturate(0.5 - d / max(fwidth(d), 1e-4));
+    c.rgb *= k.y;
+    if (k.x == 1) return c * k.z * pow(saturate(uv.y * 1.6 - 0.6), 1.7) * opacity;
+    c.a += (1 - c.a) * 0.5 * shadow * exp(-max(d, 0) / (16 * unit)) * smoothstep(60 * unit, 30 * unit, d);
+    return c * opacity;
+}
+
 // How dark a blurred rectangle is, moved down by `down`; lo and hi are the distances to its edges.
 float blurred(float2 lo, float2 hi, float blur, float down) {
     float4 z = float4(lo.x, lo.y - down, hi.x, hi.y + down) / blur;
@@ -610,6 +639,7 @@ float4 ps(V i) : SV_Target {
     if (mode == HOLE) return hole(i.uv);
     if (mode == GLITCH) return glitch(i.uv);
     if (mode == PEEL) return peel(i.uv, inside, i.shade, i.fade);
+    if (mode == COVER) return cover(i.uv);
     if (mode == EXPLODE || mode == FOLD || mode == DOMINO || mode == ROLL || mode == RIBBONS || mode == BLINDS || mode == SHRED || mode == SAND) inside = 1;  // no soft edges where pieces meet
     float4 c = tex.Sample(smp, saturate(i.uv)) * inside;
     c.rgb *= i.shade;

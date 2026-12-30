@@ -153,7 +153,7 @@ void setIcons(HWND h) {
     }
 }
 
-const int kWidth = 560, kHeight = 446, kLine = 390;  // client area, in 96 dpi units
+const int kWidth = 692, kHeight = 446, kLine = 390;  // client area, in 96 dpi units
 
 void layout(HWND h) {
     if (g_font) DeleteObject(g_font);
@@ -167,19 +167,19 @@ void layout(HWND h) {
     };
     for (int c = 0; c < CATEGORIES; ++c) place(ID_TAB + c, 20 + 132 * c, 18, 124, 54);
     place(ID_LABEL, 20, 92, 130, 28);
-    place(ID_CHOICE, 158, 92, 266, 560);
-    place(ID_TRY, 436, 91, 104, 30);
-    place(ID_HINT, 436, 92, 104, 28);
-    place(ID_NOTE, 20, 142, 520, 80);
+    place(ID_CHOICE, 158, 92, 398, 560);
+    place(ID_TRY, 568, 91, 104, 30);
+    place(ID_HINT, 568, 92, 104, 28);
+    place(ID_NOTE, 20, 142, 652, 80);
     for (int i = 0; i < kMaxParams; ++i) {
         int y = 136 + 40 * i;
         place(ID_NAME + i, 20, y, 134, 36);
-        place(ID_SLIDER + i, 152, y, 316, 36);
-        place(ID_VALUE + i, 474, y, 66, 36);
+        place(ID_SLIDER + i, 158, y, 442, 36);
+        place(ID_VALUE + i, 606, y, 66, 36);
     }
-    place(ID_RESET, 412, 344, 128, 30);
+    place(ID_RESET, 544, 344, 128, 30);
     place(ID_STARTUP, 20, 404, 320, 28);
-    place(ID_RESET_ALL, 412, 403, 128, 30);
+    place(ID_RESET_ALL, 544, 403, 128, 30);
     setIcons(h);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -573,7 +573,11 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (LOWORD(w) != WA_INACTIVE) CheckDlgButton(h, ID_STARTUP, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED);
             break;
         case WM_COMMAND:
-            if (LOWORD(w) == ID_TRY) {
+            if (LOWORD(w) == ID_TRY && g_tuned == SWITCHING) {
+                g_trySwitching = true;
+                EnableWindow(GetDlgItem(h, ID_TRY), FALSE);
+                SetTimer(h, TIMER_BACK, (UINT)tuning(SWITCHING, g_chosen[SWITCHING]).ms * 4 + 1500, nullptr);
+            } else if (LOWORD(w) == ID_TRY) {
                 // Do it to this very window, after giving the engine a moment to get ready, then bring it back.
                 g_trying = g_tuned;
                 g_reopening = g_trying == OPENING ? h : nullptr;
@@ -818,7 +822,7 @@ void loadSettings() {
     int oldMs = GetPrivateProfileIntW(L"Genie", L"DurationMs", 0, ini.c_str());
     for (int c = 0; c < CATEGORIES; ++c) {
         auto& effects = g_effects[c].effects;
-        static const wchar_t* oldKeys[] = {L"MinimizeEffect", L"CloseEffect", nullptr, L"Wobble"};
+        static const wchar_t* oldKeys[] = {L"MinimizeEffect", L"CloseEffect", nullptr, L"Wobble", nullptr};
         int old = oldKeys[c] ? (int)GetPrivateProfileIntW(L"Genie", oldKeys[c], -1, ini.c_str()) : -1;
         if (c == CLOSING && old == 4) old = (int)effects.size() - 1;  // Random
         g_chosen[c] = old >= 0 && old < (int)effects.size() ? old : g_effects[c].fallback;

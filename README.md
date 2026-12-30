@@ -12,6 +12,7 @@ A prototype.
 - **Opening:** Zoom, Glide In, Unfold, Unroll, Blinds, Assemble, Burn In, Beam Down, TV On, Code Rain, Black Hole,
   Unshatter, Sand, Page Curl or Glitch. Off until you pick one.
 - **Dragging:** wobbly windows, in three strengths.
+- **Switching:** Alt+Tab as Cover Flow or Exposé. Off until you pick one.
 
 Every effect has its own settings. Minimizing, closing and opening can also be set to Random, a different effect each
 time; a minimized window then comes back with the effect it was minimized with.
@@ -40,11 +41,15 @@ Run `genie.exe`. It sits in the notification area (the icon may be in the overfl
 icon for settings, or right-click it for a menu with Settings and Quit. Starting Genie again while it is
 running also opens the settings.
 
-The settings window has a tab each for minimizing, closing, opening and dragging, which also shows the effect chosen there. In a tab,
+The settings window has a tab each for minimizing, closing, opening, dragging and switching, which also shows the effect chosen there. In a tab,
 pick an effect from the list, or turn it off ("Windows' own", "Off"). Its sliders are below: its length, and what makes it
 look the way it does, such as flame height and colour for Burn. Colour sliders show the colours themselves. "Try it" plays
 the effect on the settings window itself. "Reset this effect" puts one effect back to its defaults, "Reset all effects"
 everything.
+
+With Cover Flow or Exposé, hold Alt and press Tab to go through your windows, or Shift+Tab to go back. The arrow keys and
+the mouse wheel do the same. In Exposé, the up and down arrows go from row to row, and pointing at a window selects it. Let go of Alt, press Enter or click a window to switch to it. Esc, or a click beside the windows, leaves
+everything as it was. A quick Alt+Tab switches at once, without showing anything.
 
 Everything is saved in `genie.ini`, next to `genie.exe` (or, if that folder is protected, in
 `%APPDATA%\Genie`): the chosen effects under `[Genie]`, and what you changed under
@@ -71,7 +76,7 @@ This uses a portable compiler, which is not part of this repository: download `l
 https://github.com/mstorsjo/llvm-mingw/releases and unpack it into `tools\`, so that there is a folder
 `tools\llvm-mingw-20261215-ucrt-x86_64\bin`. Nothing needs to be installed.
 
-The code is in `src\`: `main.cpp` is the engine, `effects.h` lists the effects and their settings, `shaders.h` draws them, `ui.cpp` is the tray icon and settings window. The icon is drawn by
+The code is in `src\`: `main.cpp` is the engine, `effects.h` lists the effects and their settings, `shaders.h` draws them, `switcher.cpp` has the keys and the window list for Alt+Tab, `ui.cpp` is the tray icon and settings window. The icon is drawn by
 `assets\make-icon.ps1`; run that again after changing it, then build.
 
 ## How it works
@@ -100,6 +105,11 @@ is how programs are mostly started, Genie keeps a recent picture ready for three
 real window is made all but transparent (1/255, so that it can still be clicked). The model, and the values used for "Wobbly",
 follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window
 fades back in underneath while the drawn shadow fades out, so that there are never two shadows at once.
+
+**Switching:** while Cover Flow or Exposé is chosen, a keyboard hook catches Alt+Tab. It sees every key press, as such hooks do, but only acts
+on Alt+Tab and the keys used with it, and keeps or logs none of them. The windows are drawn from their last images. Each is then
+captured once more in the background, and the active one stays live. A window that cannot be captured, or has been minimized since
+before Genie started, is shown as a card with its icon.
 
 Windows only reports a minimize once the window is already disappearing, and a large program can be
 gone for 10 ms or more before anything can be drawn. So when the mouse is pressed on a window's title
@@ -138,6 +148,8 @@ Two things are changed while Genie runs, and both are undone when it quits:
 - Pop-ups that belong to a window appear before the window does on restore.
 - Programs running as administrator minimize with the effect but restore without it.
 - Fullscreen games and windows that block screen capture are skipped.
+- While a fullscreen program or one running as administrator is active, Alt+Tab is Windows' own. So is Ctrl+Alt+Tab.
+- Cover Flow and Exposé show only the windows of the current virtual desktop, all of them on one monitor.
 - Taskbars on the left or right edge are not handled.
 
 ## License
