@@ -212,6 +212,21 @@ static void hideForDrag(HWND h) {
     if (g_wobbling == h && !hide(h, 1)) g_cannotHide = h;
 }
 
+// Lets a hidden window show through again in part, without waiting for its program. False if that has to wait.
+static bool reveal(HWND h, float part) {
+    std::unique_lock<std::timed_mutex> l(lockOf(h), std::try_to_lock);
+    if (!l) return false;
+    UINT_PTR saved = (UINT_PTR)GetPropW(h, kProp);
+    COLORREF key;
+    BYTE alpha, to = (BYTE)std::clamp(part * (BYTE)(saved >> 8), 1.f, 255.f);
+    DWORD flags;
+    if (!saved || !GetLayeredWindowAttributes(h, &key, &alpha, &flags) || flags != LWA_ALPHA) return true;
+    if (alpha > std::max<BYTE>(1, (BYTE)(saved >> 16))) return true;  // the program has changed it itself
+    // Recorded first, so that it is always known to be ours.
+    if (SetPropW(h, kProp, (HANDLE)((saved & 0xFFFF) | ((UINT_PTR)to << 16)))) SetLayeredWindowAttributes(h, 0, to, LWA_ALPHA);
+    return true;
+}
+
 // Without patience, a window whose program does not answer stays layered. That cannot be seen.
 static void disarm(HWND h, bool patient = true) {
     std::unique_lock<std::timed_mutex> l(lockOf(h), std::defer_lock);
@@ -223,7 +238,7 @@ static void disarm(HWND h, bool patient = true) {
     COLORREF key;
     BYTE alpha;
     DWORD flags;
-    bool theirs = GetLayeredWindowAttributes(h, &key, &alpha, &flags) && (flags != LWA_ALPHA || alpha > 1);  // ours is 0 or 1
+    bool theirs = GetLayeredWindowAttributes(h, &key, &alpha, &flags) && (flags != LWA_ALPHA || alpha > std::max<BYTE>(1, (BYTE)(saved >> 16)));
     if (!theirs) SetLayeredWindowAttributes(h, 0, (BYTE)(saved >> 8), LWA_ALPHA);  // this does not wait
     if (!theirs && !(saved & 2) && (patient || answers(h, 200))) {
         SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_LAYERED);
@@ -615,7 +630,7 @@ private:
         UnionRect(&all, &i.win, &i.tgt);
         // Most effects reach some way outside the window.
         if (i.mode == MODE_EXPLODE) InflateRect(&all, width(all) * 2, height(all) * 2);
-        else if (i.mode == MODE_WOBBLE) InflateRect(&all, 80, 80);
+        else if (i.mode == MODE_WOBBLE) InflateRect(&all, 84 * (int)GetDpiForWindow(s.hwnd) / 96, 84 * (int)GetDpiForWindow(s.hwnd) / 96);
         else if (i.mode != MODE_GENIE) InflateRect(&all, width(all) / 2 + 300, height(all) / 2 + 500);
         return IntersectRect(&hit, &all, &s.rc);
     }
@@ -1026,7 +1041,8 @@ struct Wobble {
     float stiff, friction, see, shade;  // see: how see-through it gets while dragged; shade: strength of its shadow
     float seen = 0;
     bool held = true;        // still being dragged
-    double last = 0, handover = 0, worst = 0;
+    float real = 0;          // how much of it can be seen again, once the image has come to rest
+    double last = 0, handover = 0, back = 0, leaving = 0, worst = 0;  // back: when it was all there again; leaving: when the image began to fade
     int frames = 0;
 
     float home(int i, int axis) const {
@@ -1328,7 +1344,7 @@ public:
             }
             // Never leave a window hidden once it is no longer minimized. This can notice a restore
             // before its event arrives; the event then finds the animation already running.
-            if (!find(h) && !IsIconic(h) && GetPropW(h, kProp) && g_wobbling != h && !(entrance_ && entrance_->h == h) && !returning(h) &&
+            if (!find(h) && !IsIconic(h) && GetPropW(h, kProp) && g_wobbling != h && !(wobble_ && wobble_->h == h) && !(entrance_ && entrance_->h == h) && !returning(h) &&
                 std::none_of(veiled_.begin(), veiled_.end(), [&](auto& v) { return v.h == h; })) {
                 if (IsWindowVisible(h)) restoring(h);
                 else putBack(h);
@@ -1946,11 +1962,21 @@ private:
         w.last = t;
         if (w.frames > 1 && dt < 200) w.worst = std::max(w.worst, dt);  // longer means it was held still
         w.at = r;
-        float shadow = 1;
         if (w.handover) {
-            shadow = (float)std::clamp(1 - (t - w.handover) / 80, 0.0, 1.0);  // the real one is back
+            // The shadow of the real window comes back with it, and two of them would be darker than one. So let one
+            // fade in while the other fades out. The image stays, as the window needs a moment to repaint.
             w.rest();
-            if (settled(w.h, w.handover)) {
+            if (!w.back) {
+                float next = std::min(1.f, w.real + (float)std::min(dt, 30.0) / 120);
+                if (reveal(w.h, next)) w.real = next;
+                if (w.real == 1 || t - w.handover > 400) {
+                    w.real = 1;
+                    w.back = t;
+                    showAgain(w.h);
+                }
+            } else if (!w.leaving) {
+                if (settled(w.h, w.back)) w.leaving = t;
+            } else if (t - w.leaving >= 80) {
                 logf("wobble done: %d frames, slowest %.1f ms", w.frames, w.worst);
                 wobble_.reset();
                 return;
@@ -1964,7 +1990,6 @@ private:
                 w.handover = t;
                 g_wobbling = nullptr;
                 raiseSoon_ = true;  // keep the image over the real window while it repaints
-                showAgain(w.h);
             }
         }
         if (++w.frames == 1) raiseSoon_ = true;
@@ -1976,8 +2001,8 @@ private:
             box.bottom = std::max(box.bottom, (LONG)n[1] + 1);
         }
         Renderer::Item i = {w.srv.Get(), r, box, 0.0, MODE_WOBBLE};
-        i.shadow = shadow * w.shade;
-        i.opacity = 1 - w.seen;
+        i.shadow = (1 - w.real) * w.shade;
+        i.opacity = w.leaving ? (float)std::max(0.0, 1 - (t - w.leaving) / 80) : 1 - w.seen;
         i.nodes = w.x;
         items.push_back(i);
     }
@@ -1991,7 +2016,7 @@ private:
     void stopWobble() {
         if (!wobble_) return;
         HWND h = wobble_->h;
-        bool hidden = !wobble_->handover;
+        bool hidden = !wobble_->back;
         logf("wobble ended early: %d frames", wobble_->frames);
         wobble_.reset();
         g_wobbling = nullptr;

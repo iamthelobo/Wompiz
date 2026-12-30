@@ -181,9 +181,12 @@ V vs(uint id : SV_VertexID) {
         p.xy = lerp(mid, aim, e) + (g - 0.5) * size * small;
         p.x += k.y * unit * sin(2 * PI * (k.z * g.y + progress * 1.5)) * sin(PI * 0.5 * saturate(progress * 2.5)) * small;
     } else if (mode == WOBBLE) {
-        float2 m = 40 * unit / size;    // room for the shadow
+        // With room for the shadow. Beyond the window the sheet goes on straight, however bent it is.
+        float2 m = 84 * unit / size;
         uv = lerp(-m, 1 + m, g);
-        p.xy = patch(uv);
+        float2 near = saturate(uv), past = uv - near, back = sign(past) * 0.01;
+        p.xy = patch(near);
+        p.xy += (p.xy - patch(near - float2(back.x, 0))) * abs(past.x) * 100 + (p.xy - patch(near - float2(0, back.y))) * abs(past.y) * 100;
     } else if (mode == BURN) {
         float2 m = float2(30, k.x + 40) * unit / size;  // room for the flames
         uv = float2(lerp(-m.x, 1 + m.x, g.x), lerp(-m.y, 1, g.y));
@@ -426,6 +429,13 @@ float4 rain(float2 uv) {
     return float4(light * power, max(power, 0.8 * left * smoothstep(0, 0.35, left)));
 }
 
+// How dark a blurred rectangle is, moved down by `down`; lo and hi are the distances to its edges.
+float blurred(float2 lo, float2 hi, float blur, float down) {
+    float4 z = float4(lo.x, lo.y - down, hi.x, hi.y + down) / blur;
+    float4 part = 1 / (1 + exp(-1.5976 * z - 0.07056 * z * z * z));   // very nearly the normal distribution
+    return saturate(part.x + part.z - 1) * saturate(part.y + part.w - 1);
+}
+
 float4 ps(V i) : SV_Target {
     float2 fw = max(fwidth(i.uv), 1e-6);
     float2 lo = i.uv / fw, hi = (1 - i.uv) / fw;   // pixels to each edge
@@ -450,11 +460,9 @@ float4 ps(V i) : SV_Target {
     float4 c = tex.Sample(smp, saturate(i.uv)) * inside;
     c.rgb *= i.shade;
     if (mode == WOBBLE) {
-        // Hiding the real window hides its shadow too, so draw one.
-        float2 away = max(max(8 * unit - lo, -hi - float2(0, 8 * unit)), 0);
-        away.x = max(max(-lo.x, -hi.x), 0);
-        float s = saturate(1 - length(away) / (32 * unit));
-        c.a += (1 - c.a) * s * s * 0.32 * shadow;
+        // Hiding the real window hides its shadow too, so draw one just like it, or it would show when they change places.
+        float s = 1 - (1 - 0.311 * blurred(lo, hi, 19.4 * unit, 27.6 * unit)) * (1 - 0.071 * blurred(lo, hi, 5.4 * unit, -11.4 * unit));
+        c.a += (1 - c.a) * s * shadow;
     }
     return c * opacity * i.fade;
 }

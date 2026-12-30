@@ -97,7 +97,8 @@ is how programs are mostly started, Genie keeps a recent picture ready for three
 
 **Dragging:** when a window starts to move, its image is drawn over it on a 4 x 4 grid of weights joined by springs, and the
 real window is made all but transparent (1/255, so that it can still be clicked). The model, and the values used for "Wobbly",
-follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window is shown again.
+follow Compiz's wobbly plugin; the code is new. Once the springs settle, the real window
+fades back in underneath while the drawn shadow fades out, so that there are never two shadows at once.
 
 Windows only reports a minimize once the window is already disappearing, and a large program can be
 gone for 10 ms or more before anything can be drawn. So when the mouse is pressed on a window's title
