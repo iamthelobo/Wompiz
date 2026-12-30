@@ -8,8 +8,9 @@ A prototype.
 - **Minimizing:** Genie (as on macOS), Magic Lamp (the same with waves), Zoom, Spin, Flip, Swirl, Dream, Paper Plane, Bounce
   or Ribbons, in and out of the taskbar button.
 - **Closing:** Burn, Explode, Fold, Beam Up, Domino, Dream, Glide, Roll Up, TV Off, Melt, Pixelate, Blinds, Shredder,
-  Helix or Code Rain.
-- **Opening:** Zoom, Glide In, Unfold, Unroll, Blinds, Assemble, Burn In, Beam Down, TV On or Code Rain. Off until you pick one.
+  Helix, Code Rain, Black Hole, Shatter, Sand, Page Curl or Glitch.
+- **Opening:** Zoom, Glide In, Unfold, Unroll, Blinds, Assemble, Burn In, Beam Down, TV On, Code Rain, Black Hole,
+  Unshatter, Sand, Page Curl or Glitch. Off until you pick one.
 - **Dragging:** wobbly windows, in three strengths.
 
 Every effect has its own settings. Minimizing, closing and opening can also be set to Random, a different effect each
@@ -21,7 +22,7 @@ Minimizing:
 
 Closing:
 
-![The fifteen closing effects](docs/closing.png)
+![The twenty closing effects](docs/closing.png)
 
 ## Download
 

@@ -55,8 +55,13 @@ SamplerState smp : register(s0);
 #define SHRED 22
 #define HELIX 23
 #define RAIN 24
+#define HOLE 25
+#define SHATTER 26
+#define SAND 27
+#define PEEL 28
+#define GLITCH 29
 static const float PI = 3.14159265;
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; float shade : TEXCOORD1; float fade : TEXCOORD2; };
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; float shade : TEXCOORD1; float fade : TEXCOORD2; float3 rim : TEXCOORD3; };
 
 // Genie: the sheet narrows until it meets the button's near edge, then runs straight on to its far edge.
 static const bool down = tgt.y + tgt.w > win.y + win.w;
@@ -143,6 +148,26 @@ float3 crease(float3 v, float angle, float amount) {
     return turn(v, along, (v.x < 0 ? -1 : 1) * PI * amount);
 }
 
+// Shatter: where the glass is hit, and how far the farthest corner is from there.
+static const float2 hit = 0.5 + 0.5 * (float2(hash(float2(seed * 100, 1)), hash(float2(seed * 100, 8))) - 0.5);
+static const float reach = length((abs(hit - 0.5) + 0.5) * size);
+
+// A corner of the web of cracks, in pixels from the window's top left: rays and rings around the place that was hit.
+float2 web(uint2 at) {
+    if (at.y == 0) return hit * size;
+    float2 id = float2(at.x % grid.x, at.y) + seed * 100;
+    float a = 2 * PI * (id.x + 0.6 * (hash(id) - 0.5)) / grid.x, r = at.y;
+    if (at.y < grid.y) r += 0.6 * (hash(id + 31.7) - 0.5);
+    r = pow(r / grid.y, 1.6) * reach * 1.05 / cos(1.6 * PI / grid.x);   // the last ring lies outside the window
+    return hit * size + r * float2(cos(a), sin(a));
+}
+
+// Page Curl: `pull` points to where the page is lifted first. half_ is how far it reaches that way, and across.
+static const float2 pull  = float2(sin(radians(k.y)), cos(radians(k.y)));
+static const float2 half_ = 0.5 * float2(dot(abs(pull), size), dot(abs(pull.yx), size));
+static const float curl   = min(k.x * unit, half_.x * 0.4);
+static const float lifted = half_.x - (2 * half_.x + PI * curl) * lerp(progress, smoothstep(0, 1, progress), 0.6);
+
 V vs(uint id : SV_VertexID) {
     static const uint2 corner[6] = { {0,0},{1,0},{0,1},{0,1},{1,0},{1,1} };
     uint2 cell = uint2((id / 6) % grid.x, (id / 6) / grid.x);
@@ -150,6 +175,7 @@ V vs(uint id : SV_VertexID) {
     float3 p = 0;       // z is towards the viewer, in pixels
     float2 uv = g;
     float shade = 1, alpha = 1;
+    float3 rim = 1;
     float2 eye = mid;   // what perspective is centred on
     float e = smoothstep(0, 1, progress);
     float2 to = tgt.zw - tgt.xy, aim = (tgt.xy + tgt.zw) * 0.5;
@@ -319,6 +345,61 @@ V vs(uint id : SV_VertexID) {
         float q = (g.x - 0.5) * size.x * wide;
         p = float3(mid.x + q * c, mid.y + (g.y - 0.5) * size.y * (1 - 0.35 * e), -q * s);
         shade = 0.5 + 0.5 * abs(c);
+    } else if (mode == HOLE || mode == GLITCH) {
+        // Room for the window to turn and for the glow, or for what is shifted.
+        float2 m = (mode == HOLE ? 0.5 * (length(size) - size) + 60 * unit : float2(400 * k.y + k.z, 0) * unit) / size;
+        uv = lerp(-m, 1 + m, g);
+        p.xy = win.xy + uv * size;
+    } else if (mode == SHATTER) {
+        // Cracks spread from one spot. Then the shards drop out, from there outwards.
+        bool second = id % 6 > 2;
+        bool whole = cell.y > 0 && hash(float2(cell) + seed * 100 + 3.3) > 0.45;    // some shards have four corners
+        float2 at = 0, middle = 0;
+        [loop] for (uint q = 0; q < 4; ++q) {
+            uint2 which = uint2(q & 1, q >> 1);
+            float2 there = web(cell + which);
+            if (all(which == corner[id % 6])) at = there;
+            if (whole || q == 1 || q == 2 || q == (second ? 3u : 0u)) middle += there / (whole ? 4 : 3);
+        }
+        float2 id2 = float2(cell) * 2 + (second && !whole) + seed * 100;
+        float3 r = float3(hash(id2), hash(id2 + 71.3), hash(id2 + 191.7));
+        rim = float3(id % 3 == 0, id % 3 == 1, id % 3 == 2);
+        if (whole && second) rim.z = 1;
+        if (whole && !second) rim.x = 1;
+        uv = at / size;
+        float start = k.y + (1 - k.y) * 0.45 * (0.7 * saturate(length(middle - hit * size) / reach) + 0.3 * r.z);
+        float t = saturate((progress - start) / (1 - start)), turned = t * (1.5 + 4 * r.x) * k.w;
+        float3 axis = normalize(r - 0.5 + 0.01), n = turn(float3(0, 0, 1), axis, turned);
+        p.xy = win.xy + at;    // exactly, so that there are no gaps while it still hangs together
+        if (t > 0) p = float3(win.xy + middle, 0) + turn(float3(at - middle, 0), axis, turned);
+        p.xy += normalize(middle - hit * size + 0.01) * 130 * unit * (0.3 + r.y) * t;
+        p.y += 1100 * unit * k.z * t * t;
+        p.z += (r.z - 0.35) * 600 * unit * t;
+        shade = lerp(1, 0.62 + 0.38 * abs(n.z) + 0.7 * pow(abs(dot(n, float3(0.38, 0.5, 0.778))), 30), saturate(t * 8));
+        alpha = 1 - smoothstep(0.65, 1, t);
+    } else if (mode == SAND) {
+        // Every cell is a grain. The wind takes those on the far side first.
+        float2 c = (float2(cell) + 0.5) / float2(grid), id2 = float2(cell) + seed * 100, at = c * size / unit;
+        float r = hash(id2), r2 = hash(id2 + 71.3);
+        float order = saturate((0.7 * (k.y < 0 ? c.x : 1 - c.x) + 0.4 * noise(at / 85 + seed * 50) + 0.1 * r - 0.12) / 0.93);
+        float t = saturate((progress - order * k.z) / (1 - k.z));
+        float2 eddy = float2(sin(at.y / 60 + 5 * t + 2 * r), cos(at.x / 75 + 4 * t + 2 * r2) - 0.5);
+        p.xy = win.xy + c * size + (g - c) * size * (1 - 0.6 * t);
+        p.x += 430 * unit * k.y * t * t * (0.4 + r);
+        p.xy += (eddy * 75 * k.w - float2(0, 90 * r2)) * unit * t * (0.3 + 0.7 * t);
+        alpha = 1 - smoothstep(0.5, 1, t);
+    } else if (mode == PEEL) {
+        // The page is lifted at one corner, rolled over and turned away. Rows run from the far end to that corner, so
+        // that what lies on top is drawn last.
+        float s = lerp(-half_.x, half_.x, g.y), over = max(0, s - lifted), a = min(over / curl, PI), sn, c;
+        float2 from = mid + pull * s + float2(pull.y, -pull.x) * lerp(-half_.y, half_.y, g.x);
+        uv = (from - win.xy) / size;
+        sincos(a, sn, c);
+        float flat_ = max(0, over - PI * curl);
+        p.xy = from + pull * (min(s, lifted) + curl * sn - flat_ - s);
+        p.z = curl * (1 - c) + 0.3 * flat_;
+        shade = a < PI / 2 ? 1 - 0.3 * sn * sn : 0.98 - 0.35 * sn * sn;
+        alpha = a > PI / 2;    // showing its back
     } else {
         // Fold: collapses like an accordion, lit from above.
         uint FOLDS = (uint)k.x;
@@ -337,6 +418,7 @@ V vs(uint id : SV_VertexID) {
     o.uv = uv;
     o.shade = shade;
     o.fade = alpha;
+    o.rim = rim;
     return o;
 }
 
@@ -429,6 +511,75 @@ float4 rain(float2 uv) {
     return float4(light * power, max(power, 0.8 * left * smoothstep(0, 0.35, left)));
 }
 
+// How far a point has fallen into the hole; r = 1 is the farthest corner. What is near goes first, and so is drawn out.
+float fallen(float r) { return smoothstep(0, 1, saturate((progress - k.y * r) / (1 - k.y))); }
+
+// Everything spirals into a black hole in the middle, which then closes.
+float4 hole(float2 uv) {
+    float2 p = (uv - 0.5) * size;
+    float far_ = 0.5 * length(size), d = max(length(p), 0.01) / far_, a = 0, b = 1;
+    // Where did what is seen here come from?
+    [loop] for (int i = 0; i < 16; ++i) {
+        float m = 0.5 * (a + b);
+        if (m * (1 - fallen(m)) < d) a = m; else b = m;
+    }
+    float t = fallen(b), s, c;
+    float r = t < 0.01 ? d / (1 - t) : b;
+    sincos(-2 * PI * k.x * t, s, c);
+    float2 q = p / d * r, from = float2(q.x * c - q.y * s, q.x * s + q.y * c) / size + 0.5;
+    float2 f = max(fwidth(from), 1e-6), e = min(from, 1 - from) / f;
+    float4 col = tex.SampleLevel(smp, saturate(from), 0) * saturate(min(e.x, e.y) + 0.5) * step(d, 1 - fallen(1) + 1e-4);
+    float open = smoothstep(0, 0.3, progress) * (1 - smoothstep(0.86, 1, progress)), R = min(k.z * unit, 0.2 * min(size.x, size.y)) * open, x = d * far_;
+    col.rgb *= lerp(1, smoothstep(0.6 * R, 3.5 * R + 1, x), open) * (1 - 0.35 * t);
+    // The light around it is brighter on the side that turns towards us.
+    float angle = atan2(p.y, p.x), side = 0.65 + 0.35 * sin(angle - progress * 14 * (k.x < 0 ? -1 : 1));
+    float past = x - R, glow = open * side * (past < 0 ? exp(past / (2 * unit)) : 0.9 * exp(-past / (4 * unit)) + 0.4 * exp(-past / (0.45 * R + 1)));
+    glow *= smoothstep(60 * unit, 0, x - 0.5 * min(size.x, size.y));
+    float3 light = hue(lerp(float3(1, 0.45, 0.1), float3(1, 0.93, 0.8), saturate(glow * glow)), k.w) * glow;
+    float black = saturate(R - x + 0.5) * step(0.5, R);
+    col = lerp(col, float4(0, 0, 0, 1), black);
+    return saturate(float4(col.rgb + light, max(col.a, glow * 0.8)));
+}
+
+// The back of the page, or its front with the shadow of what has been turned over it.
+float4 peel(float2 uv, float inside, float shade, float back) {
+    float4 c = tex.Sample(smp, saturate(uv)) * inside;
+    float2 q = (uv - 0.5) * size;
+    float s = dot(q, pull);
+    if (back > 0.5) c.rgb = lerp(c.rgb, 0.95 * c.a, k.z);
+    else if (s < lifted) {
+        float2 above = (q + pull * (2 * (lifted - s) + PI * curl)) / size;       // the part of the page that lies over this
+        float away = length(max(abs(above) - 0.5, 0) * size);
+        shade *= 1 - 0.4 * smoothstep(45 * unit, 0, away) * smoothstep(0, 0.12, progress);
+    }
+    c.rgb *= shade;
+    return c * opacity;
+}
+
+float4 tap(float2 uv) {
+    float2 e = min(uv, 1 - uv) * size;
+    return tex.SampleLevel(smp, saturate(uv), 0) * saturate(min(e.x, e.y) + 0.5);
+}
+
+// A broken signal: rows jump sideways, the colours come apart, and blocks drop out.
+float4 glitch(float2 uv) {
+    float jump = floor(progress * k.w), s = 0;
+    float much = smoothstep(0, 0.25, progress) * (0.3 + 0.7 * hash(float2(jump, seed * 100)));
+    float2 row = floor(uv.y * size.y / (k.x * unit) / float2(4, 1)) + seed * 100;
+    if (hash(float2(row.x, jump * 7.1)) > 0.5) s += hash(float2(row.x, jump * 7.1 + 3)) - 0.5;
+    if (hash(float2(row.y, jump * 5.3)) > 0.8) s += 1.6 * (hash(float2(row.y, jump * 5.3 + 3)) - 0.5);
+    uv.x -= s * 300 * unit * k.y * much / size.x;
+    float2 apart = float2(k.z * unit * much / size.x, 0);
+    float4 r = tap(uv + apart), g = tap(uv), b = tap(uv - apart);
+    float4 c = float4(r.r, g.g, b.b, max(g.a, max(r.a, b.a)));
+    float2 block = floor(uv * size / (k.x * unit * float2(4, 1))) + seed * 100;
+    float last_ = 0.3 + 0.68 * hash(block), kind = hash(block + 17.7);
+    if (progress > last_ - 1.5 / k.w && kind > 0.6)
+        c.rgb = lerp(c.rgb, (kind > 0.87 ? float3(0, 0.95, 1) : kind > 0.74 ? float3(1, 0.05, 0.6) : 1 - c.rgb) * c.a, 0.85 * smoothstep(0, 0.1, progress));
+    c.rgb *= 1 - 0.3 * much * step(0.5, frac(uv.y * size.y / (4 * unit)));
+    return c * step(progress, last_);
+}
+
 // How dark a blurred rectangle is, moved down by `down`; lo and hi are the distances to its edges.
 float blurred(float2 lo, float2 hi, float blur, float down) {
     float4 z = float4(lo.x, lo.y - down, hi.x, hi.y + down) / blur;
@@ -456,9 +607,18 @@ float4 ps(V i) : SV_Target {
     if (mode == MELT) return melt(i.uv, i.shade, i.fade);
     if (mode == PIXELATE) return pixelate(i.uv);
     if (mode == RAIN) return rain(i.uv);
-    if (mode == EXPLODE || mode == FOLD || mode == DOMINO || mode == ROLL || mode == RIBBONS || mode == BLINDS || mode == SHRED) inside = 1;  // no soft edges where pieces meet
+    if (mode == HOLE) return hole(i.uv);
+    if (mode == GLITCH) return glitch(i.uv);
+    if (mode == PEEL) return peel(i.uv, inside, i.shade, i.fade);
+    if (mode == EXPLODE || mode == FOLD || mode == DOMINO || mode == ROLL || mode == RIBBONS || mode == BLINDS || mode == SHRED || mode == SAND) inside = 1;  // no soft edges where pieces meet
     float4 c = tex.Sample(smp, saturate(i.uv)) * inside;
     c.rgb *= i.shade;
+    if (mode == SHATTER) {
+        // The cracks: a bright line with a dark one beside it.
+        float3 e = i.rim / max(fwidth(i.rim), 1e-6);
+        float d = min(e.x, min(e.y, e.z)) / unit, seen = smoothstep(0, 0.08, 1.15 * progress / k.y - length((i.uv - hit) * size) / reach);
+        c.rgb = lerp(c.rgb, c.a, 0.6 * saturate(1.4 - d) * seen) * (1 - 0.35 * saturate(1 - abs(d - 2.2)) * seen);
+    }
     if (mode == WOBBLE) {
         // Hiding the real window hides its shadow too, so draw one just like it, or it would show when they change places.
         float s = 1 - (1 - 0.311 * blurred(lo, hi, 19.4 * unit, 27.6 * unit)) * (1 - 0.071 * blurred(lo, hi, 5.4 * unit, -11.4 * unit));

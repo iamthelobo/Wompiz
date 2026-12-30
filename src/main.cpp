@@ -629,7 +629,7 @@ private:
         RECT all, hit;
         UnionRect(&all, &i.win, &i.tgt);
         // Most effects reach some way outside the window.
-        if (i.mode == MODE_EXPLODE) InflateRect(&all, width(all) * 2, height(all) * 2);
+        if (i.mode == MODE_EXPLODE || i.mode == MODE_SHATTER || i.mode == MODE_SAND || i.mode == MODE_PEEL || i.mode == MODE_GLITCH) InflateRect(&all, width(all) * 2, height(all) * 2);
         else if (i.mode == MODE_WOBBLE) InflateRect(&all, 84 * (int)GetDpiForWindow(s.hwnd) / 96, 84 * (int)GetDpiForWindow(s.hwnd) / 96);
         else if (i.mode != MODE_GENIE) InflateRect(&all, width(all) / 2 + 300, height(all) / 2 + 500);
         return IntersectRect(&hit, &all, &s.rc);
@@ -686,7 +686,16 @@ private:
                 break;
             case MODE_WOBBLE: cols = rows = 32; break;
             case MODE_BURN: case MODE_BEAM: case MODE_TV: case MODE_PIXELATE: case MODE_RAIN: break;
-            case MODE_MELT: cols = rows = 1; break;
+            case MODE_MELT: case MODE_HOLE: case MODE_GLITCH: cols = rows = 1; break;
+            case MODE_SHATTER: cols = across; rows = std::max(3, across / 2); break;
+            case MODE_SAND: {
+                // Grains get larger in a very large window, so that there are never too many to draw in time.
+                double grain = std::max(i.k[0] * (double)GetDpiForWindow(s.hwnd) / 96, std::sqrt(width(i.win) * (double)height(i.win) / 150000));
+                cols = std::max(1, (int)std::ceil(width(i.win) / grain));
+                rows = std::max(1, (int)std::ceil(height(i.win) / grain));
+                break;
+            }
+            case MODE_PEEL: cols = 1; rows = 400; c.opacity *= fade(0.7); break;
             case MODE_PLANE: cols = rows = 96; break;
             case MODE_RIBBONS: cols = across; rows = 48; break;
             case MODE_BLINDS: cols = 1; rows = across; break;
