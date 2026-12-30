@@ -8,6 +8,7 @@ struct Constants {
     unsigned grid[2];
     float shadow, pad;
     float k[4];
+    float tint[4];
     float node[16][4];
 };
 
@@ -26,6 +27,7 @@ cbuffer C : register(b0) {
     float shadow;     // strength of the drawn window shadow (wobble)
     float pad;
     float4 k;         // this effect's own settings, in the order of effects.h
+    float4 tint;      // saturation and brightness of its colour, compared to its own
     float4 node[16];  // wobble: 4 x 4 control points; cover: the four corners, as x * w, y * w, w
 };
 Texture2D tex : register(t0);
@@ -94,8 +96,12 @@ float3 turn(float3 v, float3 axis, float angle) {
     return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1 - c);
 }
 
-// Turns a colour around the colour wheel.
-float3 hue(float3 c, float degrees) { return max(0, turn(c, float3(0.57735, 0.57735, 0.57735), radians(degrees))); }
+// Turns a colour around the colour wheel, and then makes it paler or darker: with no saturation left, light is white.
+// The settings window works out the same in ui.cpp.
+float3 hue(float3 c, float degrees) {
+    c = max(0, turn(c, float3(0.57735, 0.57735, 0.57735), radians(degrees)));
+    return max(0, lerp(max(c.r, max(c.g, c.b)), c, tint.x)) * tint.y;
+}
 
 // Melt: when a column starts to run. Neighbours start at about the same time.
 float dripping(float column) { return 0.65 * noise(float2(column * 0.17, seed * 90)) + 0.35 * hash(float2(column, seed * 100)); }
@@ -516,7 +522,7 @@ float4 rain(float2 uv) {
     float2 dot_ = floor(f * float2(6, 8));
     float on = step(0.48, hash(float2(abs(dot_.x - 2), dot_.y) + cell * 7.31 + floor(time * 5 + 9 * hash(cell + 5)) * 3.17));
     on *= step(dot_.x, 4.5) * step(dot_.y, 6.5);
-    float3 light = lerp(hue(float3(0.1, 0.95, 0.3), k.z), 1, step(d, box.y / size.y) * 0.8);
+    float3 light = lerp(hue(float3(0.1, 0.95, 0.3), k.z), min(1, tint.y), step(d, box.y / size.y) * 0.8);
     float power = saturate(on * left * 1.3 * k.w);
     return float4(light * power, max(power, 0.8 * left * smoothstep(0, 0.35, left)));
 }

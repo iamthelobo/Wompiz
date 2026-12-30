@@ -253,6 +253,8 @@ inline const Category g_effects[CATEGORIES] = {
 // What the user has chosen. Written by the settings window, read by the engine.
 inline std::atomic<int> g_chosen[CATEGORIES] = {1, 1, 0, 2, 0};
 inline std::atomic<float> g_value[CATEGORIES][kMaxEffects][kMaxParams];
+// Goes with a hue: how saturated and how bright the colour is, compared to the effect's own (1).
+inline std::atomic<float> g_tint[CATEGORIES][kMaxEffects][2];
 
 inline const Effect& chosen(int category) { return g_effects[category].effects[g_chosen[category]]; }
 inline bool enabled(int category) { return g_chosen[category] != 0; }
@@ -261,6 +263,7 @@ struct Tuning {
     Mode mode = MODE_GENIE;
     double ms = 450;
     float k[4] = {};
+    float tint[2] = {1, 1};
 };
 
 inline Tuning tuning(int category, int effect) {
@@ -272,6 +275,8 @@ inline Tuning tuning(int category, int effect) {
         float v = g_value[category][effect][i];
         if (e.params[i].unit == AS_SECONDS) t.ms = v * 1000;
         else t.k[k++] = e.params[i].unit == AS_PERCENT ? v / 100 : v;
+        if (e.params[i].unit == AS_HUE)
+            for (int n : {0, 1}) t.tint[n] = g_tint[category][effect][n];
     }
     return t;
 }

@@ -460,6 +460,7 @@ public:
         double time = 0;
         float seed = 0, opacity = 1, shadow = 1;
         float k[4] = {};                    // the effect's own settings
+        float tint[2] = {1, 1};
         const float (*nodes)[2] = nullptr;  // wobble: 4 x 4 control points, in screen pixels
         std::array<std::array<float, 3>, 4> quad = {};  // cover: the corners in space, as x * w, y * w, w
     };
@@ -695,6 +696,7 @@ private:
         auto fade = [&](double from) { return (float)std::clamp((1.0 - i.p) / (1 - from), 0.0, 1.0); };
         c.opacity = i.opacity;
         std::copy(i.k, i.k + 4, c.k);
+        std::copy(i.tint, i.tint + 2, c.tint);
         int cols = 8, rows = 96, across = (int)i.k[0];
         auto square = [&] { return std::max(1, (int)std::lround(across * height(i.win) / (double)std::max<LONG>(1, width(i.win)))); };
         switch (i.mode) {
@@ -1813,6 +1815,7 @@ private:
     static Renderer::Item item(ID3D11ShaderResourceView* srv, const RECT& win, const RECT& tgt, double p, const Tuning& t) {
         Renderer::Item i = {srv, win, tgt, p, t.mode};
         std::copy(t.k, t.k + 4, i.k);
+        std::copy(t.tint, t.tint + 2, i.tint);
         return i;
     }
 
@@ -2144,6 +2147,7 @@ private:
         float out = 6 * f.unit, w = f.mark.w + 2 * out, h = f.mark.h + 2 * out;
         auto& mark = sheet(items, f, nullptr, 4, {(LONG)w, (LONG)h}, e * e * e);
         mark.k[1] = f.tune.k[2];
+        std::copy(f.tune.tint, f.tune.tint + 2, mark.tint);
         mark.k[2] = 3 * f.unit;
         mark.k[3] = 8 * f.unit + out;
         flat(mark, f.mark.x - w / 2, f.mark.y - h / 2, f.mark.x + w / 2, f.mark.y + h / 2);

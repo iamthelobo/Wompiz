@@ -43,7 +43,8 @@ running also opens the settings.
 
 The settings window has a tab each for minimizing, closing, opening, dragging and switching, which also shows the effect chosen there. In a tab,
 pick an effect from the list, or turn it off ("Windows' own", "Off"). Its sliders are below: its length, and what makes it
-look the way it does, such as flame height and colour for Burn. Colour sliders show the colours themselves. "Try it" plays
+look the way it does, such as flame height and colour for Burn. Colour sliders show the colours themselves; click the colour next to one
+for any other, white and black included, or to type a code such as `#FF8014`. "Try it" plays
 the effect on the settings window itself. "Reset this effect" puts one effect back to its defaults, "Reset all effects"
 everything.
 
