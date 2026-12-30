@@ -1747,13 +1747,20 @@ public:
         return hitPart_ = (int)part;
     }
 
+    // The window that a click on the taskbar or a shortcut would minimize. Not always the captured one: that lags behind
+    // after a click, and there is none for a moment after a window has come back.
+    HWND inUse() {
+        HWND h = GetForegroundWindow();  // the taskbar itself, while it is being clicked
+        if (!snaps_.count(h)) h = recent_.empty() ? cap.hwnd : recent_.front();
+        return snaps_.count(h) ? h : nullptr;
+    }
+
     Hint hint() {
         Hint n;
         if (flow_) {
             n.ready = true;
             return n;
         }
-        HWND active = cap.hwnd;
         if (HWND p = g_preview) {  // the "Try it" button
             n.ready = true;
             if (g_reopening == p) return n;
@@ -1772,7 +1779,7 @@ public:
             n.resizing = key(VK_UP) || key(VK_LEFT) || key(VK_RIGHT) || (key(VK_DOWN) && IsZoomed(GetForegroundWindow()));
             n.winKey = n.ready;
             n.minimizeKey = key('D') || key('M') || (key(VK_DOWN) && !IsZoomed(GetForegroundWindow()));
-            if (n.ready && !n.resizing) n.pressed = active;
+            if (n.ready && !n.resizing) n.pressed = inUse();
             return n;
         }
         POINT p;
@@ -1784,7 +1791,7 @@ public:
         std::wstring c = className(h);
         if (c == L"Shell_TrayWnd" || c == L"Shell_SecondaryTrayWnd") {
             n.ready = true;
-            if (down) n.pressed = active;
+            if (down) n.pressed = inUse();
         } else if (p.y < r.top + 56 && !fullscreen(h)) {
             n.ready = true;
             n.title = h;
@@ -1820,7 +1827,7 @@ public:
         // Once Win+Down has restored a window it looks like a minimize until the key is let go; ignore that.
         if (hint_.resizing) resizedAt_ = t;
         if (hint_.resizing || (hint_.winKey && !hint_.minimizeKey)) resizeUntil_ = t + 600;
-        else if (hint_.pressed && t - resizedAt_ > 400) resizeUntil_ = 0;
+        else if (hint_.pressed && (!hint_.winKey || t - resizedAt_ > 400)) resizeUntil_ = 0;
         bool native = g_userAnimates && (t < resizeUntil_ || !enabled(MINIMIZING));
         if (native != nativeOn_) {
             nativeOn_ = native;
