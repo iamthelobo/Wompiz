@@ -1,8 +1,7 @@
 # Wompiz
 
 Compiz-style window effects for Windows 11, with nothing injected into other programs. C++ and Direct3D 11.
-A prototype. Inspired by Compiz, but not affiliated with it. Wompiz was called Genie at first.
-
+A prototype. Inspired by Compiz, but not affiliated with it.
 ![A window minimizing, burning, folding into a paper plane, wobbling and dissolving into code](docs/wompiz.gif)
 
 - **Minimizing:** Genie (as on macOS), Magic Lamp (the same with waves), Zoom, Spin, Flip, Swirl, Dream, Paper Plane, Bounce
