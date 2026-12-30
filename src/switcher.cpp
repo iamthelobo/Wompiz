@@ -253,7 +253,7 @@ std::vector<HWND> switchableWindows(const std::vector<HWND>& recent) {
         if (switchable(h) == h) ((std::vector<HWND>*)p)->push_back(h);
         return TRUE;
     }, (LPARAM)&all);
-    // Windows not used since Genie started keep the order they lie in. Minimized ones come last, as with Windows' own.
+    // Windows not used since Wompiz started keep the order they lie in. Minimized ones come last, as with Windows' own.
     auto rank = [&](HWND h) { return (IsIconic(h) ? recent.size() + 1 : 0) + (std::find(recent.begin(), recent.end(), h) - recent.begin()); };
     std::stable_sort(all.begin(), all.end(), [&](HWND a, HWND b) { return rank(a) < rank(b); });
     return all;

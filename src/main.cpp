@@ -1,4 +1,4 @@
-// Genie: Compiz-style window effects for Windows 11: minimize, close, drag and Alt+Tab (prototype).
+// Wompiz: Compiz-style window effects for Windows 11: minimize, close, drag and Alt+Tab (prototype).
 //
 // Nothing is injected into other processes. The flow is:
 //   1. Continuously keep a snapshot of the active window (Windows.Graphics.Capture).
@@ -70,9 +70,9 @@ namespace WGC = ABI::Windows::Graphics::Capture;
 namespace WGD = ABI::Windows::Graphics::DirectX;
 namespace WF = ABI::Windows::Foundation;
 
-static const wchar_t kProp[] = L"GeniePrototype.Armed";
-static const wchar_t kMutex[] = L"Local\\GeniePrototype.Running";
-static const wchar_t kOverlayClass[] = L"GeniePrototype.Overlay";
+static const wchar_t kProp[] = L"Wompiz.Armed";
+static const wchar_t kMutex[] = L"Local\\Wompiz.Running";
+static const wchar_t kOverlayClass[] = L"Wompiz.Overlay";
 static const size_t kMaxSnapshots = 24;
 
 static FILE* g_log = nullptr;
@@ -166,7 +166,7 @@ static std::timed_mutex& lockOf(HWND h) {
     return locks[((UINT_PTR)h >> 1) % 64];
 }
 
-// Runs something on a thread of its own. Nobody waits for it: a stuck program must not hold up Genie.
+// Runs something on a thread of its own. Nobody waits for it: a stuck program must not hold up Wompiz.
 static std::atomic<int> g_jobs{0};
 template <class F> static void aside(F f) {
     ++g_jobs;
@@ -467,11 +467,11 @@ public:
     };
 
     bool init(HINSTANCE inst) {
-        // Compiling the shaders takes most of the time Genie needs to start, so it is done alongside the rest.
+        // Compiling the shaders takes most of the time Wompiz needs to start, so it is done alongside the rest.
         struct Compiled { HRESULT hr; ComPtr<ID3DBlob> code, err; };
         auto compile = [](const char* entry, const char* model) {
             Compiled c;
-            c.hr = D3DCompile(kShader, sizeof kShader - 1, "genie", nullptr, nullptr, entry, model,
+            c.hr = D3DCompile(kShader, sizeof kShader - 1, "wompiz", nullptr, nullptr, entry, model,
                               D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.code, &c.err);
             return c;
         };
@@ -624,7 +624,7 @@ private:
             s.rc = r;
             s.hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
                                          WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                     kOverlayClass, L"Genie overlay", WS_POPUP, r.left, r.top, width(r), height(r),
+                                     kOverlayClass, L"Wompiz overlay", WS_POPUP, r.left, r.top, width(r), height(r),
                                      nullptr, nullptr, inst_, nullptr);
             if (!s.hwnd) return check(HRESULT_FROM_WIN32(GetLastError()), "overlay window");
             SetLayeredWindowAttributes(s.hwnd, 0, 255, LWA_ALPHA);
@@ -3057,7 +3057,20 @@ static int guard(DWORD pid, int minAnimate) {
     return 0;
 }
 
-// Starts Genie anew with the same options, after the graphics driver was restarted or replaced.
+// From when it was called Genie. Both at once would do everything twice.
+static bool closeGenie() {
+    HWND h = FindWindowW(L"GeniePrototype.Messages", nullptr);
+    if (!h) return true;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    PostMessageW(h, WM_CLOSE, 0, 0);
+    bool closed = p && WaitForSingleObject(p, 5000) == WAIT_OBJECT_0;
+    if (p) CloseHandle(p);
+    return closed;
+}
+
+// Starts Wompiz anew with the same options, after the graphics driver was restarted or replaced.
 static void restart(int argc, wchar_t** argv, int count) {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -3121,6 +3134,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         return 0;
     }
+    // Genie's own mark. With it, a Genie started now stops at once, and the guard of the one closed here leaves everything to Wompiz.
+    CreateMutexW(nullptr, FALSE, L"Local\\GeniePrototype.Running");
+    if (!closeGenie()) {
+        MessageBoxW(nullptr, L"Wompiz is the new name of Genie, which is still running. Quit Genie first.", L"Wompiz", MB_OK | MB_ICONWARNING);
+        return 1;
+    }
+    takeOverStartup();
     repairAll();  // left over from a run that was killed together with its guard
 
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);  // it sleeps nearly always, but must react at once
@@ -3143,7 +3163,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             holder->bar.stop();
             holder.reset();
             if (tries > 1) { Sleep(1000); continue; }
-            MessageBoxW(nullptr, L"Genie could not start its graphics. Run it with --log genie.log for details.", L"Genie", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, L"Wompiz could not start its graphics. Run it with --log wompiz.log for details.", L"Wompiz", MB_OK | MB_ICONERROR);
             return 1;
         }
         App& app = *holder;
@@ -3157,7 +3177,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
             // Without the guard a crash could leave windows invisible, so do not run.
             app.shutdown();
-            MessageBoxW(nullptr, L"Genie could not start its guard process.", L"Genie", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, L"Wompiz could not start its guard process.", L"Wompiz", MB_OK | MB_ICONERROR);
             return 1;
         }
         CloseHandle(pi.hThread);
@@ -3215,7 +3235,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         app.shutdown();  // before the settings window goes: it may be hidden, and must be running to be un-hidden
         setMinAnimate(minAnimate);
         stopUi();
-        if (exitCode == 2) TerminateProcess(pi.hProcess, 0);  // everything is back in place, and the next Genie brings its own guard
+        if (exitCode == 2) TerminateProcess(pi.hProcess, 0);  // everything is back in place, and the next Wompiz brings its own guard
         CloseHandle(pi.hProcess);
     }
     ReleaseMutex(mutex);
@@ -3224,7 +3244,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         restarts = GetTickCount64() - began < 60000 ? restarts + 1 : 1;
         logf("the graphics device was lost");
         if (restarts <= 5) restart(argc, argv, restarts);
-        else MessageBoxW(nullptr, L"Genie has stopped, because the graphics driver keeps failing.", L"Genie", MB_OK | MB_ICONERROR);
+        else MessageBoxW(nullptr, L"Wompiz has stopped, because the graphics driver keeps failing.", L"Wompiz", MB_OK | MB_ICONERROR);
     }
     if (FILE* f = g_log) {
         g_log = nullptr;

@@ -1,4 +1,4 @@
-# The portable compiler (see README.md) and everything it makes, including genie.ini, which holds personal settings
+# The portable compiler (see README.md) and everything it makes, including wompiz.ini, which holds personal settings
 /tools/
 /build/
 *.log

@@ -1,4 +1,4 @@
-# Draws genie.ico: a window being swept down into a taskbar button. Each size is drawn on its own, so small ones stay crisp.
+# Draws wompiz.ico: a window being swept down into a taskbar button. Each size is drawn on its own, so small ones stay crisp.
 param([string]$Preview)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -57,7 +57,7 @@ $frames = foreach ($s in 16, 20, 24, 32, 40, 48, 64, 128, 256) {
     $b.Save($m, [Drawing.Imaging.ImageFormat]::Png)
     [pscustomobject]@{ Size = $s; Bitmap = $b; Data = $m.ToArray() }
 }
-$w = New-Object IO.BinaryWriter ([IO.File]::Create("$PSScriptRoot\genie.ico"))
+$w = New-Object IO.BinaryWriter ([IO.File]::Create("$PSScriptRoot\wompiz.ico"))
 $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$frames.Count)
 $offset = 6 + 16 * $frames.Count
 foreach ($f in $frames) {

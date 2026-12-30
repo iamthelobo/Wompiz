@@ -1,5 +1,5 @@
 // Every effect and everything about it that can be tuned. The engine, the settings window and
-// genie.ini all go by this table, so adding an effect means adding a line here and drawing it in shaders.h.
+// wompiz.ini all go by this table, so adding an effect means adding a line here and drawing it in shaders.h.
 #pragma once
 #include <atomic>
 #include <vector>
@@ -236,7 +236,7 @@ inline const Category g_effects[CATEGORIES] = {
         {L"Wild", L"Very wobbly", MODE_WOBBLE, springs(4.5f, 1.8f)},
     }},
     {L"Switching", L"S&witching", 0, {
-        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Alt+Tab works as usual. Pick an effect to have Genie show the windows instead."},
+        {L"Windows", L"Windows' own", MODE_NONE, {}, L"Alt+Tab works as usual. Pick an effect to have Wompiz show the windows instead."},
         {L"CoverFlow", L"Cover Flow", MODE_COVER, {lengthOf(0.35f, 2),
             {L"Size", L"Size", 20, 80, 50, 1, AS_PERCENT},
             {L"Tilt", L"Tilt", 0, 80, 55, 1, AS_DEGREES},

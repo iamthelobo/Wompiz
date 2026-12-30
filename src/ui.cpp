@@ -23,7 +23,7 @@ using std::min;
 namespace {
 
 const UINT WM_TRAY = WM_APP + 1;
-const wchar_t kPickerClass[] = L"GeniePrototype.Picker";
+const wchar_t kPickerClass[] = L"Wompiz.Picker";
 // Controls that come in sets have one number each per category, or per slider.
 enum { ID_STARTUP = 100, ID_RESET_ALL, ID_LABEL, ID_CHOICE, ID_TRY, ID_HINT, ID_NOTE, ID_RESET, ID_MENU_SETTINGS, ID_MENU_QUIT,
        ID_TAB = 120, ID_NAME = 150, ID_SLIDER = 160, ID_VALUE = 170, ID_SWATCH = 180, ID_CODE,
@@ -52,18 +52,34 @@ bool canWrite(const std::wstring& file) {
     return true;
 }
 
-// Next to genie.exe or, where that is not allowed (as in Program Files), in the user's own folder.
+// It was called Genie at first. What was set then is copied, once, and the old file stays as it was.
+void takeOver(const std::wstring& ini, std::initializer_list<std::wstring> from) {
+    if (GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    for (auto& f : from)
+        if (CopyFileW(f.c_str(), ini.c_str(), TRUE)) break;
+    wchar_t chosen[4096];
+    if (!GetPrivateProfileSectionW(L"Genie", chosen, 4096, ini.c_str())) return;
+    WritePrivateProfileSectionW(L"Wompiz", chosen, ini.c_str());
+    WritePrivateProfileStringW(L"Genie", nullptr, nullptr, ini.c_str());
+}
+
+// Next to wompiz.exe or, where that is not allowed (as in Program Files), in the user's own folder.
 const std::wstring& iniPath() {
     static const std::wstring path = [] {
         wchar_t p[MAX_PATH];
         GetModuleFileNameW(nullptr, p, MAX_PATH);
-        std::wstring s = p, own;
-        s = s.substr(0, s.find_last_of(L'\\') + 1) + L"genie.ini";
-        if (canWrite(s) || !GetEnvironmentVariableW(L"APPDATA", p, MAX_PATH)) return s;
-        own = std::wstring(p) + L"\\Genie";
+        std::wstring s = p, own, old;
+        s.resize(s.find_last_of(L'\\') + 1);
+        old = s + L"genie.ini";
+        s += L"wompiz.ini";
+        if (canWrite(s) || !GetEnvironmentVariableW(L"APPDATA", p, MAX_PATH)) {
+            takeOver(s, {old});
+            return s;
+        }
+        own = std::wstring(p) + L"\\Wompiz";
         CreateDirectoryW(own.c_str(), nullptr);
-        own += L"\\genie.ini";
-        CopyFileW(s.c_str(), own.c_str(), TRUE);  // start from the settings that came with it, if any
+        own += L"\\wompiz.ini";
+        takeOver(own, {std::wstring(p) + L"\\Genie\\genie.ini", s, old});  // or start from the settings that came with it, if any
         return own;
     }();
     return path;
@@ -73,7 +89,7 @@ std::wstring section(int c, int e) { return std::wstring(g_effects[c].key) + L".
 
 void saveChoices() {
     for (int c = 0; c < CATEGORIES; ++c)
-        WritePrivateProfileStringW(L"Genie", g_effects[c].key, chosen(c).key, iniPath().c_str());
+        WritePrivateProfileStringW(L"Wompiz", g_effects[c].key, chosen(c).key, iniPath().c_str());
 }
 
 const wchar_t* const kCornerKeys[] = {L"TopLeft", L"TopRight", L"BottomLeft", L"BottomRight"};
@@ -1014,7 +1030,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 for (auto& c : g_cornerChoices) SendMessageW(box, CB_ADDSTRING, 0, (LPARAM)c.name);
                 SendMessageW(box, CB_SETCURSEL, g_corner[i], 0);
             }
-            add(L"BUTTON", L"&Start Genie when I sign in", WS_TABSTOP | BS_AUTOCHECKBOX, ID_STARTUP);
+            add(L"BUTTON", L"&Start Wompiz when I sign in", WS_TABSTOP | BS_AUTOCHECKBOX, ID_STARTUP);
             CheckDlgButton(h, ID_STARTUP, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED);
             add(L"BUTTON", L"Reset &all effects", WS_TABSTOP, ID_RESET_ALL);
             layout(h);
@@ -1075,7 +1091,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 bool want = IsDlgButtonChecked(h, ID_STARTUP) == BST_CHECKED;
                 if (!setStartsWithWindows(want)) {
                     CheckDlgButton(h, ID_STARTUP, want ? BST_UNCHECKED : BST_CHECKED);
-                    MessageBoxW(h, L"Windows did not allow the startup setting to be changed.", L"Genie", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(h, L"Windows did not allow the startup setting to be changed.", L"Wompiz", MB_OK | MB_ICONWARNING);
                 }
             } else if (LOWORD(w) == ID_CHOICE) {
                 if (HIWORD(w) != CBN_SELCHANGE) return 0;
@@ -1089,7 +1105,7 @@ LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 showCategory(h, g_tuned);
                 SetFocus(GetDlgItem(h, ID_SLIDER));
             } else if (LOWORD(w) == ID_RESET_ALL) {
-                if (MessageBoxW(h, L"Put every effect and all of its settings back to the defaults?", L"Genie", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
+                if (MessageBoxW(h, L"Put every effect and all of its settings back to the defaults?", L"Wompiz", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
                 for (int c = 0; c < CATEGORIES; ++c) {
                     g_chosen[c] = g_effects[c].fallback;
                     for (size_t e = 0; e < g_effects[c].effects.size(); ++e) resetEffect(c, (int)e);
@@ -1169,7 +1185,7 @@ void openSettings() {
     MONITORINFO mi = {sizeof mi};
     GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    HWND h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT, kSettingsClass, L"Genie Settings", style, mi.rcWork.left, mi.rcWork.top,
+    HWND h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT, kSettingsClass, L"Wompiz Settings", style, mi.rcWork.left, mi.rcWork.top,
                              100, 100, nullptr, nullptr, g_inst, nullptr);
     if (!h) return;
     RECT r = {0, 0, px(h, kWidth), px(h, kHeight)};
@@ -1190,7 +1206,7 @@ void trayIcon(DWORD op) {
     n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     n.uCallbackMessage = WM_TRAY;
     LoadIconMetric(g_inst, MAKEINTRESOURCEW(1), LIM_SMALL, &n.hIcon);
-    lstrcpynW(n.szTip, L"Genie", 128);
+    lstrcpynW(n.szTip, L"Wompiz", 128);
     Shell_NotifyIconW(op, &n);
     if (n.hIcon) DestroyIcon(n.hIcon);
 }
@@ -1201,7 +1217,7 @@ void trayMenu() {
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, ID_MENU_SETTINGS, L"&Settings");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_MENU_QUIT, L"&Quit Genie");
+    AppendMenuW(menu, MF_STRING, ID_MENU_QUIT, L"&Quit Wompiz");
     SetMenuDefaultItem(menu, ID_MENU_SETTINGS, FALSE);
     SetForegroundWindow(g_msg);  // otherwise the menu would not close when clicking elsewhere
     int c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, g_msg, nullptr);
@@ -1258,7 +1274,7 @@ void run(std::promise<bool>& ready) {
     wc.lpfnWndProc = pickerProc;
     wc.lpszClassName = kPickerClass;
     RegisterClassW(&wc);
-    g_msg = CreateWindowExW(0, kMsgClass, L"Genie", 0, 0, 0, 0, 0, nullptr, nullptr, g_inst, nullptr);
+    g_msg = CreateWindowExW(0, kMsgClass, L"Wompiz", 0, 0, 0, 0, 0, nullptr, nullptr, g_inst, nullptr);
     if (g_msg) trayIcon(NIM_ADD);
     ready.set_value(g_msg != nullptr);
     MSG m;
@@ -1290,36 +1306,50 @@ static std::wstring startupCommand() {
     return L'"' + std::wstring(p) + L'"';
 }
 
-bool startsWithWindows() {
+static bool startupEntry(const wchar_t* name, const std::wstring& command) {
     wchar_t v[MAX_PATH + 8];
     DWORD n = sizeof v;
-    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"Genie", RRF_RT_REG_SZ, nullptr, v, &n) || lstrcmpiW(v, startupCommand().c_str())) return false;
+    return !RegGetValueW(HKEY_CURRENT_USER, kRunKey, name, RRF_RT_REG_SZ, nullptr, v, &n) && !lstrcmpiW(v, command.c_str());
+}
+
+static bool startupAllowed(const wchar_t* name) {
     BYTE mark[12] = {};
-    n = sizeof mark;
-    bool marked = !RegGetValueW(HKEY_CURRENT_USER, kApprovedKey, L"Genie", RRF_RT_REG_BINARY, nullptr, mark, &n);
+    DWORD n = sizeof mark;
+    bool marked = !RegGetValueW(HKEY_CURRENT_USER, kApprovedKey, name, RRF_RT_REG_BINARY, nullptr, mark, &n);
     return !(marked && (mark[0] & 1));  // odd = turned off in Task Manager
+}
+
+bool startsWithWindows() { return startupEntry(L"Wompiz", startupCommand()) && startupAllowed(L"Wompiz"); }
+
+void takeOverStartup() {
+    std::wstring old = startupCommand();
+    old = old.substr(0, old.find_last_of(L'\\') + 1) + L"genie.exe\"";
+    if (!startupEntry(L"Genie", old)) return;  // there is none, or it is for something else
+    if (startupAllowed(L"Genie") && !setStartsWithWindows(true)) return;
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Genie");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, L"Genie");
 }
 
 bool setStartsWithWindows(bool on) {
     std::wstring cmd = startupCommand();
-    LSTATUS r = on ? RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Genie", REG_SZ, cmd.c_str(), DWORD((cmd.size() + 1) * sizeof(wchar_t)))
-                   : RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Genie");
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, L"Genie");
+    LSTATUS r = on ? RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Wompiz", REG_SZ, cmd.c_str(), DWORD((cmd.size() + 1) * sizeof(wchar_t)))
+                   : RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Wompiz");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, L"Wompiz");
     return startsWithWindows() == on && (!r || r == ERROR_FILE_NOT_FOUND);
 }
 
 void loadSettings() {
     std::wstring ini = iniPath();
     // Files from before effects had their own settings: one length for all, and numbers for the choices.
-    int oldMs = GetPrivateProfileIntW(L"Genie", L"DurationMs", 0, ini.c_str());
+    int oldMs = GetPrivateProfileIntW(L"Wompiz", L"DurationMs", 0, ini.c_str());
     for (int c = 0; c < CATEGORIES; ++c) {
         auto& effects = g_effects[c].effects;
         static const wchar_t* oldKeys[] = {L"MinimizeEffect", L"CloseEffect", nullptr, L"Wobble", nullptr};
-        int old = oldKeys[c] ? (int)GetPrivateProfileIntW(L"Genie", oldKeys[c], -1, ini.c_str()) : -1;
+        int old = oldKeys[c] ? (int)GetPrivateProfileIntW(L"Wompiz", oldKeys[c], -1, ini.c_str()) : -1;
         if (c == CLOSING && old == 4) old = (int)effects.size() - 1;  // Random
         g_chosen[c] = old >= 0 && old < (int)effects.size() ? old : g_effects[c].fallback;
         wchar_t name[64], t[64];
-        GetPrivateProfileStringW(L"Genie", g_effects[c].key, L"", name, 64, ini.c_str());
+        GetPrivateProfileStringW(L"Wompiz", g_effects[c].key, L"", name, 64, ini.c_str());
         for (size_t e = 0; e < effects.size(); ++e) {
             if (!lstrcmpiW(name, effects[e].key)) g_chosen[c] = (int)e;
             for (size_t i = 0; i < effects[e].params.size(); ++i) {
@@ -1338,7 +1368,7 @@ void loadSettings() {
         }
         if (old >= 0) {
             for (size_t e = 0; e < effects.size(); ++e) saveEffect(c, (int)e);
-            WritePrivateProfileStringW(L"Genie", oldKeys[c], nullptr, ini.c_str());
+            WritePrivateProfileStringW(L"Wompiz", oldKeys[c], nullptr, ini.c_str());
         }
     }
     for (int i = 0; i < 4; ++i) {
@@ -1350,7 +1380,7 @@ void loadSettings() {
     }
     if (oldMs) {
         saveChoices();
-        WritePrivateProfileStringW(L"Genie", L"DurationMs", nullptr, ini.c_str());
+        WritePrivateProfileStringW(L"Wompiz", L"DurationMs", nullptr, ini.c_str());
     }
 }
 

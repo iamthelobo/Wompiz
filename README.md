@@ -1,9 +1,9 @@
-# Genie
+# Wompiz
 
 Compiz-style window effects for Windows 11, with nothing injected into other programs. C++ and Direct3D 11.
-A prototype.
+A prototype. Inspired by Compiz, but not affiliated with it. Wompiz was called Genie at first.
 
-![A window minimizing, burning, folding into a paper plane, wobbling and dissolving into code](docs/genie.gif)
+![A window minimizing, burning, folding into a paper plane, wobbling and dissolving into code](docs/wompiz.gif)
 
 - **Minimizing:** Genie (as on macOS), Magic Lamp (the same with waves), Zoom, Spin, Flip, Swirl, Dream, Paper Plane, Bounce
   or Ribbons, in and out of the taskbar button.
@@ -29,17 +29,17 @@ Closing:
 ## Download
 
 Get the zip from the [latest release](https://github.com/iamthelobo/Genie/releases/latest), unpack it to a folder where it can
-stay, and run `genie.exe`. There is no installer. It needs 64-bit Windows 11.
+stay, and run `wompiz.exe`. There is no installer. It needs 64-bit Windows 11.
 
 The program is not signed, so Windows may show "Windows protected your PC" the first time. "More info", then "Run anyway",
 starts it. If you would rather not, build it yourself: it takes one command (see below).
 
-To remove it, untick "Start Genie when I sign in", quit Genie from its icon, and delete the folder.
+To remove it, untick "Start Wompiz when I sign in", quit Wompiz from its icon, and delete the folder.
 
 ## Use
 
-Run `genie.exe`. It sits in the notification area (the icon may be in the overflow menu). Double-click the
-icon for settings, or right-click it for a menu with Settings and Quit. Starting Genie again while it is
+Run `wompiz.exe`. It sits in the notification area (the icon may be in the overflow menu). Double-click the
+icon for settings, or right-click it for a menu with Settings and Quit. Starting Wompiz again while it is
 running also opens the settings.
 
 The settings window has a tab each for minimizing, closing, opening, dragging and switching, which also shows the effect chosen there. In a tab,
@@ -58,18 +58,21 @@ Hot corners, at the bottom of the settings window, work whichever Alt+Tab you us
 then stays up without any key: click a window, or use the arrow keys and Enter. The corner again, Esc, or a click beside the windows
 closes it. Show desktop brings the windows back the second time. Pressing a mouse button in the corner does what it always did.
 
-Everything is saved in `genie.ini`, next to `genie.exe` (or, if that folder is protected, in
-`%APPDATA%\Genie`): the chosen effects under `[Genie]`, and what you changed under
+Everything is saved in `wompiz.ini`, next to `wompiz.exe` (or, if that folder is protected, in
+`%APPDATA%\Wompiz`): the chosen effects under `[Wompiz]`, and what you changed under
 one heading per effect, such as `[Closing.Burn]`, and the hot corners under `[Corners]`. Settings from older versions are carried over.
 
-"Start Genie when I sign in" adds this copy of `genie.exe` to your Windows startup list (the per-user `Run` key). It
+To go from Genie to Wompiz, put `wompiz.exe` in the folder where `genie.exe` is and run it. It closes Genie if that is running, copies the settings
+from `genie.ini`, and starts with Windows if Genie did. After that, `genie.exe` and `genie.ini` can be deleted.
+
+"Start Wompiz when I sign in" adds this copy of `wompiz.exe` to your Windows startup list (the per-user `Run` key). It
 can also be switched off in Task Manager under Startup apps. If you move the folder, tick it again.
 
 | Option | Effect |
 | --- | --- |
 | `--duration 450` | Length of the minimize effect in milliseconds (50 to 10000) for this run, instead of the saved one |
 | `--always-ready` | Keep the overlay on standby all the time (see below) |
-| `--log genie.log` | Write a log, including frame timings |
+| `--log wompiz.log` | Write a log, including frame timings |
 | `--quit` | Close the running copy |
 | `--startup on` or `off` | Start with Windows, or stop doing so |
 | `--repair` | Un-hide any window left hidden, and turn the Windows minimize animation on |
@@ -92,7 +95,7 @@ The code is in `src\`: `main.cpp` is the engine, `effects.h` lists the effects a
    nothing left to capture. Windows already open are captured once at startup.
 2. When Windows reports a minimize, that image is drawn on a click-through overlay and warped
    towards the taskbar button, which is found through UI Automation. As in Compiz, the sides
-   finish narrowing at the near edge of the button and the window carries on to its far edge. Genie also
+   finish narrowing at the near edge of the button and the window carries on to its far edge. Wompiz also
    fades it out over that distance, so it melts into the button instead of ending in a hard line.
 3. While minimized, the real window is made fully transparent. When it is restored it stays
    invisible until the reverse animation ends.
@@ -101,12 +104,12 @@ The code is in `src\`: `main.cpp` is the engine, `effects.h` lists the effects a
 fade still plays underneath.
 
 **Opening** plays a closing effect backwards. Windows reports a window when it is created, usually a little before it is on
-screen. Genie then covers that spot with a picture of what is there already, so the window can appear and be made all but
+screen. Wompiz then covers that spot with a picture of what is there already, so the window can appear and be made all but
 transparent without being seen. Its first image starts the effect, and the image stays live while it plays. If a program does not
-answer within 0.6 seconds, or cannot be hidden, its window simply opens. For the picture, Genie has Windows keep the current
+answer within 0.6 seconds, or cannot be hidden, its window simply opens. For the picture, Wompiz has Windows keep the current
 contents of each screen at hand (desktop duplication) while an opening effect is chosen. They stay in graphics memory, and are
 never saved or sent anywhere. Everyone has to wait while Windows is showing a window, so after a click or the Enter key, which
-is how programs are mostly started, Genie keeps a recent picture ready for three seconds.
+is how programs are mostly started, Wompiz keeps a recent picture ready for three seconds.
 
 **Dragging:** when a window starts to move, its image is drawn over it on a 4 x 4 grid of weights joined by springs, and the
 real window is made all but transparent (1/255, so that it can still be clicked). The model, and the values used for "Wobbly",
@@ -116,11 +119,11 @@ fades back in underneath while the drawn shadow fades out, so that there are nev
 **Switching:** while Cover Flow or Exposé is chosen, or a hot corner has opened Exposé, a keyboard hook catches Alt+Tab. It sees every key press, as such hooks do, but only acts
 on Alt+Tab and the keys used with it, and keeps or logs none of them. The windows are drawn from their last images. Each is then
 captured once more in the background, and the active one stays live. A window that cannot be captured, or has been minimized since
-before Genie started, is shown as a card with its icon.
+before Wompiz started, is shown as a card with its icon.
 
 Windows only reports a minimize once the window is already disappearing, and a large program can be
 gone for 10 ms or more before anything can be drawn. So when the mouse is pressed on a window's title
-bar buttons or on a taskbar, or the Windows key is held, Genie first covers the window with an
+bar buttons or on a taskbar, or the Windows key is held, Wompiz first covers the window with an
 identical live image. The window then vanishes unseen behind it, and the animation starts from there.
 
 Each monitor has its own overlay, shown only when needed. A minimize that comes with no such warning,
@@ -128,14 +131,14 @@ for example when a program minimizes itself, can still show a short gap. `--alwa
 overlay on standby, which shortens that gap but does not remove it. Its effect on windowed games and
 battery life has not been measured.
 
-Two things are changed while Genie runs, and both are undone when it quits:
+Two things are changed while Wompiz runs, and both are undone when it quits:
 
-- **The Windows minimize/maximize animation is mostly off.** Windows has one setting for both. Genie turns
+- **The Windows minimize/maximize animation is mostly off.** Windows has one setting for both. Wompiz turns
   it on for a moment when a window may be maximized, restored down or snapped (title bar, maximize
   button, Win+arrows), so those use the normal Windows animation. If you had turned this setting off
   yourself, it stays off. It is never saved, so signing out also resets it.
-- **Minimized windows, and windows being dragged or opened, are transparent.** A second `genie.exe` process waits for the first to end
-  and un-hides them if it crashes. If both are killed, start Genie again or run `genie.exe --repair`.
+- **Minimized windows, and windows being dragged or opened, are transparent.** A second `wompiz.exe` process waits for the first to end
+  and un-hides them if it crashes. If both are killed, start Wompiz again or run `wompiz.exe --repair`.
 
 ## Known limits
 
@@ -149,7 +152,7 @@ Two things are changed while Genie runs, and both are undone when it quits:
   down to programs that show their window the very moment they create it.
 - Always-on-top windows open without an effect: nothing can be laid over them in time, so they would flash first.
 - Windows that fade themselves in open without an effect.
-- If the graphics driver is restarted or updated, Genie restarts itself, which closes its settings window.
+- If the graphics driver is restarted or updated, Wompiz restarts itself, which closes its settings window.
 - When several windows open at the same moment, only one of them gets the effect. Dialogs, and windows on a rotated screen, open as usual.
 - The window's shadow is missing during the animation.
 - Pop-ups that belong to a window appear before the window does on restore.

@@ -4,8 +4,8 @@
 #include <windows.h>
 #include <atomic>
 
-inline constexpr wchar_t kMsgClass[] = L"GeniePrototype.Messages";
-inline constexpr wchar_t kSettingsClass[] = L"GeniePrototype.Settings";
+inline constexpr wchar_t kMsgClass[] = L"Wompiz.Messages";
+inline constexpr wchar_t kSettingsClass[] = L"Wompiz.Settings";
 inline constexpr UINT WM_OPENSETTINGS = WM_APP + 2;
 
 inline constexpr int kDefaultMs = 450;  // of the minimize effect, in files from before each effect had its own
@@ -19,8 +19,9 @@ inline std::atomic<HWND> g_reopening{nullptr};        // window about to hide an
 inline std::atomic<bool> g_trySwitching{false};       // show how Alt+Tab looks, without switching
 
 int repairAll();        // main.cpp
-void loadSettings();    // reads genie.ini, next to genie.exe
+void loadSettings();    // reads wompiz.ini, next to wompiz.exe
 bool startsWithWindows();
 bool setStartsWithWindows(bool on);
+void takeOverStartup();  // from when it was called Genie
 bool startUi(HINSTANCE inst);
 void stopUi();
